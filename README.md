@@ -98,7 +98,7 @@ cd infra; npm ci
 $env:AWS_PROFILE = "<profile>"
 npx cdk deploy MarketData                                  # the first deploy also starts the services
 cd ..
-./deploy/fleet.ps1 tunnel grafana -AwsProfile <profile>    # then open http://localhost:3000
+./deploy/fleet.ps1 tunnel grafana -AwsProfile <profile>    # then open http://localhost:3001
 ./deploy/fleet.ps1 down -AwsProfile <profile>              # stop paying; "up" starts it again
 ```
 

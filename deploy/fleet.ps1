@@ -7,8 +7,9 @@
     down    stop them all. The stack stays; only the logs and container images still cost something (cents)
     status  desired and running tasks per service
     tunnel  forward a port to this computer until Ctrl-C (needs the AWS Session Manager plugin)
-              grafana -> http://localhost:3000    prometheus -> http://localhost:9090
-              grpc    -> localhost:50051
+              grafana -> http://localhost:3001    prometheus -> http://localhost:9091
+              grpc    -> localhost:50052
+              (one above the Docker Compose ports, so both can run at once)
 
 .EXAMPLE
   ./deploy/fleet.ps1 up -AwsProfile my-profile
@@ -52,10 +53,10 @@ switch ($Action) {
     "down" { Set-Count 0; Show-Status }
     "status" { Show-Status }
     "tunnel" {
-        $service, $container, $port = switch ($Target) {
-            "grafana" { "monitoring", "grafana", "3000" }
-            "prometheus" { "monitoring", "prometheus", "9090" }
-            "grpc" { "market-data", "market-data", "50051" }
+        $service, $container, $port, $localPort = switch ($Target) {
+            "grafana" { "monitoring", "grafana", "3000", "3001" }
+            "prometheus" { "monitoring", "prometheus", "9090", "9091" }
+            "grpc" { "market-data", "market-data", "50051", "50052" }
         }
         $arn = aws ecs list-tasks --cluster $Cluster --service-name $service --desired-status RUNNING --query "taskArns[0]" --output text
         Assert-Ok "list-tasks"
@@ -63,9 +64,9 @@ switch ($Action) {
         $runtimeId = aws ecs describe-tasks --cluster $Cluster --tasks $arn --query "tasks[0].containers[?name=='$container'].runtimeId | [0]" --output text
         Assert-Ok "describe-tasks"
         $taskId = $arn.Split("/")[-1]
-        Write-Host "  $Target on localhost:$port (Ctrl-C to stop)"
+        Write-Host "  $Target on localhost:$localPort (Ctrl-C to stop)"
         # The shorthand form avoids the quoting problems of JSON arguments in Windows PowerShell.
         aws ssm start-session --target "ecs:${Cluster}_${taskId}_${runtimeId}" `
-            --document-name AWS-StartPortForwardingSession --parameters "portNumber=$port,localPortNumber=$port"
+            --document-name AWS-StartPortForwardingSession --parameters "portNumber=$port,localPortNumber=$localPort"
     }
 }
