@@ -1,6 +1,6 @@
 # Every push and pull request: checks, then the full stack is built, started and tested on x86 and ARM.
-# Pushes to main also publish the tested image to the GitHub Container Registry (ghcr.io).
-# Nothing here has AWS credentials; deployment to AWS is manual (see README).
+# Pushes to main also publish the tested image to the GitHub Container Registry (ghcr.io) and deploy to AWS.
+# Only the deploy job gets AWS credentials: temporary ones, through OpenID Connect. No keys are stored.
 # Actions are pinned to commit SHAs (a tag can be moved to other code; a SHA cannot).
 name: ci-cd
 
@@ -111,3 +111,36 @@ jobs:
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker buildx imagetools create -t "$image:latest" -t "$image:$GITHUB_SHA" \
             "$image:$GITHUB_SHA-amd64" "$image:$GITHUB_SHA-arm64"
+
+  deploy:
+    name: Deploy to AWS
+    needs: image
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04-arm # builds the Graviton image natively
+    # The AWS role trusts only jobs in this environment, and the environment only allows main.
+    environment: production
+    permissions:
+      contents: read
+      id-token: write # lets the job request the token that AWS exchanges for credentials
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false # never interrupt a CloudFormation deployment
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: infra/package-lock.json
+      - run: npm ci
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }} # a secret, so the account ID is masked in public logs
+          role-session-name: github-${{ github.run_id }}
+          aws-region: ${{ vars.AWS_REGION }}
+          mask-aws-account-id: true
+      # Only the app stack. MarketDataCi (who may deploy) is deployed by hand.
+      - run: npx cdk deploy MarketData --require-approval never --progress events

@@ -3,6 +3,8 @@
   "context": {
     "region": "eu-north-1",
     "arch": "arm64",
+    "githubRepo": "TonceanRaul/market-data-service",
+    "githubSubjectPrefix": "repo:TonceanRaul@42072525/market-data-service@1508442982",
     "@aws-cdk/aws-signer:signingProfileNamePassedToCfn": true,
     "@aws-cdk/core:newStyleStackSynthesis": true,
     "@aws-cdk/core:stackRelativeExports": true,

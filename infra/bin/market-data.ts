@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { App, Tags, Validations } from 'aws-cdk-lib';
 import { AwsSolutionsChecks } from 'cdk-nag';
+import { CiStack } from '../lib/ci-stack';
 import { MarketDataStack } from '../lib/market-data-stack';
 
 const app = new App();
@@ -17,6 +18,15 @@ new MarketDataStack(app, 'MarketData', {
   env: { account, region: String(app.node.tryGetContext('region')) },
   description: 'Low-latency market data service: WebSocket feeds, gRPC, Redis, Prometheus, Grafana',
   arch,
+});
+
+// Lets GitHub Actions deploy without stored keys. Deployed by hand, once; never by the pipeline itself.
+new CiStack(app, 'MarketDataCi', {
+  env: { account, region: String(app.node.tryGetContext('region')) },
+  description: 'GitHub Actions OIDC provider and deploy role for market-data-service',
+  githubRepo: String(app.node.tryGetContext('githubRepo')),
+  githubSubjectPrefix: String(app.node.tryGetContext('githubSubjectPrefix')),
+  githubEnvironment: 'production',
 });
 
 Tags.of(app).add('project', 'market-data');
