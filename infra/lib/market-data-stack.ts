@@ -1,5 +1,7 @@
 import * as path from 'node:path';
 import { CfnOutput, Duration, RemovalPolicy, Stack, StackProps, Validations } from 'aws-cdk-lib';
+import * as apigw from 'aws-cdk-lib/aws-apigatewayv2';
+import { HttpServiceDiscoveryIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import { Platform } from 'aws-cdk-lib/aws-ecr-assets';
 import * as ecs from 'aws-cdk-lib/aws-ecs';
@@ -16,6 +18,7 @@ const REPO = path.join(__dirname, '..', '..');
 const NAMESPACE = 'marketdata.internal';
 const GRPC_PORT = 50051;
 const METRICS_PORT = 9100;
+const GRAFANA_PORT = 3000;
 
 /**
  * Three ECS Fargate services in one VPC:
@@ -24,12 +27,14 @@ const METRICS_PORT = 9100;
  *   redis        hot state; a separate service, so it survives a deployment of the server
  *   monitoring   Prometheus + Grafana in one task
  *
- * Nothing accepts traffic from the internet. You reach gRPC and Grafana through an SSM tunnel
- * (deploy/fleet.ps1 tunnel), which is authenticated by IAM and needs no open port. Programs inside
- * the VPC connect to market-data.marketdata.internal:50051 with the ClientSecurityGroup attached.
+ * Only the Grafana dashboards are public: read-only, over HTTPS, through API Gateway (output PublicUrl).
+ * No task accepts traffic from the internet directly. You reach gRPC and Prometheus through an SSM
+ * tunnel (deploy/fleet.ps1 tunnel), which is authenticated by IAM and needs no open port. Programs
+ * inside the VPC connect to market-data.marketdata.internal:50051 with the ClientSecurityGroup attached.
  *
  * Cost choices: public subnets without a NAT gateway (tasks have public IPs for outbound traffic, the
- * security groups block inbound), Redis on Fargate instead of ElastiCache, and task counts owned by
+ * security groups block inbound), Redis on Fargate instead of ElastiCache, API Gateway instead of a
+ * load balancer (pay per request, no hourly price), and task counts owned by
  * deploy/fleet.ps1, so the stack costs almost nothing while it is switched off.
  */
 export class MarketDataStack extends Stack {
@@ -62,9 +67,11 @@ export class MarketDataStack extends Stack {
     const clientSg = sg('ClientSg', 'Attach to programs that read market data over gRPC');
     const serverSg = sg('ServerSg', 'market-data: gRPC from clients, metrics from monitoring');
     const redisSg = sg('RedisSg', 'redis: market-data only');
-    const monitoringSg = sg('MonitoringSg', 'monitoring: no inbound');
+    const monitoringSg = sg('MonitoringSg', 'monitoring: Grafana from API Gateway only');
+    const publicLinkSg = sg('PublicLinkSg', 'API Gateway VPC link to Grafana');
     serverSg.addIngressRule(clientSg, ec2.Port.tcp(GRPC_PORT), 'gRPC clients');
     serverSg.addIngressRule(monitoringSg, ec2.Port.tcp(METRICS_PORT), 'Prometheus');
+    monitoringSg.addIngressRule(publicLinkSg, ec2.Port.tcp(GRAFANA_PORT), 'API Gateway');
     redisSg.addIngressRule(serverSg, ec2.Port.tcp(6379), 'market-data');
 
     // ---------- Helpers ----------
@@ -93,7 +100,7 @@ export class MarketDataStack extends Stack {
       name: string,
       taskDefinition: ecs.FargateTaskDefinition,
       group: ec2.ISecurityGroup,
-      more: { cloudMap?: boolean; minHealthyPercent: number },
+      more: { cloudMap?: ecs.CloudMapOptions; minHealthyPercent: number },
     ) =>
       new ecs.FargateService(this, `${name}Service`, {
         cluster,
@@ -107,10 +114,9 @@ export class MarketDataStack extends Stack {
         maxHealthyPercent: 200,
         circuitBreaker: { enable: true, rollback: true },
         enableExecuteCommand: true, // required for the SSM tunnel
-        cloudMapOptions: more.cloudMap
-          ? { name, dnsRecordType: sd.DnsRecordType.A, dnsTtl: Duration.seconds(10) }
-          : undefined,
+        cloudMapOptions: more.cloudMap && { name, dnsTtl: Duration.seconds(10), ...more.cloudMap },
       });
+    const byAddress: ecs.CloudMapOptions = { dnsRecordType: sd.DnsRecordType.A };
 
     // ---------- Redis ----------
     const redisTask = task('redis', 256, 512);
@@ -122,7 +128,7 @@ export class MarketDataStack extends Stack {
       healthCheck: { command: ['CMD', 'redis-cli', 'ping'], interval: Duration.seconds(10), retries: 3 },
       logging: logging('redis'),
     });
-    const redis = service('redis', redisTask, redisSg, { cloudMap: true, minHealthyPercent: 0 });
+    const redis = service('redis', redisTask, redisSg, { cloudMap: byAddress, minHealthyPercent: 0 });
 
     // ---------- market-data ----------
     const serverTask = task('market-data', 1024, 2048);
@@ -142,10 +148,15 @@ export class MarketDataStack extends Stack {
       logging: logging('market-data'),
     });
     // The new task takes over before the old one stops.
-    const server = service('market-data', serverTask, serverSg, { cloudMap: true, minHealthyPercent: 100 });
+    const server = service('market-data', serverTask, serverSg, { cloudMap: byAddress, minHealthyPercent: 100 });
     server.node.addDependency(redis);
 
     // ---------- Prometheus + Grafana ----------
+    const api = new apigw.HttpApi(this, 'PublicApi', {
+      apiName: 'market-data-dashboards',
+      description: 'Public, read-only Grafana dashboards',
+      createDefaultStage: false,
+    });
     const monitoringTask = task('monitoring', 512, 1024);
     const monitoringLogs = logging('monitoring');
     monitoringTask.addContainer('prometheus', {
@@ -153,24 +164,72 @@ export class MarketDataStack extends Stack {
       portMappings: [{ containerPort: 9090 }],
       logging: monitoringLogs,
     });
-    monitoringTask.addContainer('grafana', {
+    const grafana = monitoringTask.addContainer('grafana', {
       image: ecs.ContainerImage.fromAsset(path.join(REPO, 'deploy', 'grafana'), { platform }),
-      portMappings: [{ containerPort: 3000 }],
-      environment: { PROMETHEUS_URL: 'http://localhost:9090' }, // containers of one task share localhost
+      portMappings: [{ containerPort: GRAFANA_PORT }],
+      environment: {
+        PROMETHEUS_URL: 'http://localhost:9090', // containers of one task share localhost
+        GF_SERVER_ROOT_URL: api.apiEndpoint, // for the links Grafana generates
+      },
       logging: monitoringLogs,
     });
-    service('monitoring', monitoringTask, monitoringSg, { minHealthyPercent: 0 });
+    const monitoring = service('monitoring', monitoringTask, monitoringSg, {
+      minHealthyPercent: 0,
+      // SRV, not A: API Gateway needs the port as well as the address.
+      cloudMap: { dnsRecordType: sd.DnsRecordType.SRV, container: grafana, containerPort: GRAFANA_PORT },
+    });
+
+    // ---------- Public dashboards ----------
+    const toGrafana = new HttpServiceDiscoveryIntegration('Grafana', monitoring.cloudMapService!, {
+      vpcLink: new apigw.VpcLink(this, 'PublicLink', {
+        vpc,
+        subnets: { subnetType: ec2.SubnetType.PUBLIC },
+        securityGroups: [publicLinkSg],
+      }),
+    });
+    // An allowlist: reading, plus the two POST requests the dashboards need (queries and feature
+    // flags). Everything else gets a 404 from API Gateway and never reaches Grafana.
+    const { GET, POST } = apigw.HttpMethod;
+    for (const [routePath, method] of [
+      ['/', GET],
+      ['/{proxy+}', GET],
+      ['/api/ds/query', POST],
+      ['/ofrep/v1/evaluate/flags', POST],
+    ] as const) {
+      api.addRoutes({ path: routePath, methods: [method], integration: toGrafana });
+    }
+    const stage = new apigw.HttpStage(this, 'PublicStage', {
+      httpApi: api,
+      stageName: '$default',
+      autoDeploy: true,
+      // For all visitors together. One open dashboard makes 2 to 4 requests per second.
+      throttle: { rateLimit: 50, burstLimit: 200 },
+      accessLogSettings: {
+        destination: new apigw.LogGroupLogDestination(
+          new logs.LogGroup(this, 'PublicAccessLogs', {
+            logGroupName: '/market-data/public-access',
+            retention: logs.RetentionDays.ONE_WEEK,
+            removalPolicy: RemovalPolicy.DESTROY,
+          }),
+        ),
+      },
+    });
 
     // ---------- Reviewed cdk-nag findings ----------
+    Validations.of(api).acknowledge({
+      id: 'AwsSolutions-APIG4',
+      reason: 'Public on purpose: read-only dashboards with public market prices, throttled.',
+    });
     Validations.of(vpc).acknowledge({
       id: 'AwsSolutions-VPC7',
-      reason: 'VPC flow logs cost extra; nothing accepts inbound traffic from the internet.',
+      reason: 'VPC flow logs cost extra; no task accepts inbound traffic from the internet.',
     });
     Validations.of(cluster).acknowledge({
       id: 'AwsSolutions-ECS4',
       reason: 'Container Insights is billed per metric; Prometheus covers this service.',
     });
 
+    new CfnOutput(this, 'PublicUrl', { value: stage.url });
     new CfnOutput(this, 'ClusterName', { value: cluster.clusterName });
     new CfnOutput(this, 'ClientSecurityGroup', { value: clientSg.securityGroupId });
   }
