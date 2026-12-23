@@ -1,5 +1,6 @@
 import * as path from 'node:path';
 import { CfnOutput, Duration, RemovalPolicy, Stack, StackProps, Validations } from 'aws-cdk-lib';
+import { AccessLogFormat } from 'aws-cdk-lib/aws-apigateway';
 import * as apigw from 'aws-cdk-lib/aws-apigatewayv2';
 import { HttpServiceDiscoveryIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
@@ -205,6 +206,17 @@ export class MarketDataStack extends Stack {
       // For all visitors together. One open dashboard makes 2 to 4 requests per second.
       throttle: { rateLimit: 50, burstLimit: 200 },
       accessLogSettings: {
+        format: AccessLogFormat.custom(
+          JSON.stringify({
+            time: '$context.requestTime',
+            ip: '$context.identity.sourceIp',
+            method: '$context.httpMethod',
+            path: '$context.path',
+            status: '$context.status',
+            bytes: '$context.responseLength',
+            requestId: '$context.requestId',
+          }),
+        ),
         destination: new apigw.LogGroupLogDestination(
           new logs.LogGroup(this, 'PublicAccessLogs', {
             logGroupName: '/market-data/public-access',

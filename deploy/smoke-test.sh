@@ -30,4 +30,23 @@ retry "Prometheus has prices" prometheus_has 'md_price{type="last"} > 0'
 for dashboard in market-data prices; do
     retry "Grafana has the dashboard '$dashboard'" curl -sf "localhost:3000/api/dashboards/uid/$dashboard"
 done
+
+# Grafana is public on AWS: visitors may only read the dashboards.
+refuses() { # path, curl options...
+    local path=$1 code
+    shift
+    code=$(curl -s -o /dev/null -w '%{http_code}' "$@" "localhost:3000$path")
+    if [[ $code != 4?? ]]; then
+        echo "FAIL  Grafana must refuse $path, but answered $code"
+        exit 1
+    fi
+    echo "ok    Grafana refuses $path ($code)"
+}
+json=(-H 'content-type: application/json')
+refuses /login "${json[@]}" -d '{"user":"admin","password":"admin"}'
+refuses /api/users -u admin:admin
+refuses /api/dashboards/db "${json[@]}" -d '{"dashboard":{"title":"x"}}'
+refuses /metrics
+refuses /api/datasources/proxy/uid/prometheus/api/v1/status/config
+
 docker compose exec -T market-data md-client bench --seconds 5
