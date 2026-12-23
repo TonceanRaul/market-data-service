@@ -1,0 +1,107 @@
+syntax = "proto3";
+
+package marketdata.v1;
+
+// Normalized market data from several exchanges.
+//
+// All prices and quantities are integers scaled by 1e8 (98123.45 is sent as 9812345000000), so no
+// precision is lost to floating point. All times are Unix nanoseconds.
+service MarketData {
+  // The instruments this server publishes.
+  rpc ListInstruments(ListInstrumentsRequest) returns (ListInstrumentsResponse);
+  // The latest quote and trade per instrument, from memory.
+  rpc GetSnapshot(GetSnapshotRequest) returns (GetSnapshotResponse);
+  // Live ticks. Under load, several ticks share one message.
+  rpc Subscribe(SubscribeRequest) returns (stream TickBatch);
+}
+
+enum Exchange {
+  EXCHANGE_UNSPECIFIED = 0;
+  EXCHANGE_BINANCE = 1;
+  EXCHANGE_COINBASE = 2;
+}
+
+enum TickKind {
+  TICK_KIND_UNSPECIFIED = 0;
+  TICK_KIND_QUOTE = 1;
+  TICK_KIND_TRADE = 2;
+}
+
+enum Side {
+  SIDE_UNSPECIFIED = 0;
+  SIDE_BUY = 1;
+  SIDE_SELL = 2;
+}
+
+message Instrument {
+  Exchange exchange = 1;
+  // BASE-QUOTE, e.g. "BTC-USDT". The same on every exchange.
+  string symbol = 2;
+}
+
+// Selects instruments. An empty list means no restriction.
+message Filter {
+  repeated Exchange exchanges = 1;
+  repeated string symbols = 2;
+}
+
+message ListInstrumentsRequest {}
+message ListInstrumentsResponse {
+  repeated Instrument instruments = 1;
+}
+
+message GetSnapshotRequest {
+  Filter filter = 1;
+}
+message GetSnapshotResponse {
+  // Instruments that have not traded or quoted yet are missing.
+  repeated Tick ticks = 1;
+}
+
+message SubscribeRequest {
+  Filter filter = 1;
+  // Empty: quotes and trades.
+  repeated TickKind kinds = 2;
+  // Start with the latest known tick of each instrument, then continue live.
+  bool snapshot_first = 3;
+}
+
+message TickBatch {
+  repeated Tick ticks = 1;
+  // Ticks this subscriber lost since the previous batch because it reads too slowly. If this is not
+  // zero, call GetSnapshot to catch up.
+  uint64 dropped = 2;
+}
+
+message Tick {
+  Exchange exchange = 1;
+  string symbol = 2;
+  // Book update id (quotes) or trade id (trades), as numbered by the exchange.
+  uint64 sequence = 3;
+  // When the exchange produced it. 0 if the exchange does not say (Binance quotes).
+  int64 exchange_time_ns = 4;
+  // When this server received it.
+  int64 receive_time_ns = 5;
+  // Trades lost between the exchange and this server right before this one.
+  uint32 missed_before = 6;
+  // Loaded from Redis after a restart; no live update has arrived yet.
+  bool from_cache = 7;
+  oneof body {
+    Quote quote = 10;
+    Trade trade = 11;
+  }
+}
+
+message Quote {
+  int64 bid_price_e8 = 1;
+  int64 bid_quantity_e8 = 2;
+  int64 ask_price_e8 = 3;
+  int64 ask_quantity_e8 = 4;
+}
+
+message Trade {
+  int64 price_e8 = 1;
+  int64 quantity_e8 = 2;
+  // The side that crossed the spread (the taker).
+  Side aggressor = 3;
+}

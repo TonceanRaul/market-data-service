@@ -1,0 +1,6 @@
+target
+.git
+infra
+deploy
+**/node_modules
+*.md

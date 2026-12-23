@@ -1,0 +1,40 @@
+[package]
+name = "market-data"
+description = "Low-latency market data service: WebSocket feeds in, gRPC out"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+default-run = "market-data"
+
+[lib]
+name = "market_data"
+
+[[bin]]
+name = "market-data"
+path = "src/main.rs"
+
+[dependencies]
+engine = { path = "../engine" }
+anyhow = "1"
+arc-swap = "1"
+axum = "0.8"
+clap = { version = "4", features = ["derive", "env"] }
+futures-util = { version = "0.3", features = ["sink"] }
+hdrhistogram = { version = "7", default-features = false }
+prometheus = { version = "0.14", default-features = false }
+prost = "0.14"
+redis = { version = "1", features = ["tokio-comp", "connection-manager"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tonic = "0.14"
+tonic-health = "0.14"
+tonic-prost = "0.14"
+tonic-reflection = "0.14"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+[build-dependencies]
+tonic-prost-build = "0.14"

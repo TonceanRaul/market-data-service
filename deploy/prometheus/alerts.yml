@@ -1,0 +1,27 @@
+# Shown on Prometheus' Alerts page. To get notified, connect an Alertmanager or Grafana contact point.
+groups:
+  - name: market-data
+    rules:
+      - alert: MarketDataDown
+        expr: up{job="market-data"} == 0 or absent(up{job="market-data"})
+        for: 1m
+        annotations: { summary: "The market data service cannot be scraped" }
+      - alert: FeedDown
+        expr: md_feed_connected == 0
+        for: 1m
+        annotations: { summary: "No connection to {{ $labels.exchange }}" }
+      - alert: FramesDropped
+        expr: rate(md_feed_frames_dropped_total[1m]) > 0
+        annotations: { summary: "Losing {{ $labels.exchange }} frames ({{ $labels.reason }})" }
+      - alert: ParseErrors
+        expr: rate(md_feed_messages_total{result="parse_error"}[5m]) > 0
+        for: 5m
+        annotations: { summary: "{{ $labels.exchange }} sends messages we cannot read: has the format changed?" }
+      - alert: PipelineSlow
+        expr: histogram_quantile(0.99, sum by (le) (rate(md_stage_latency_seconds_bucket{stage="total"}[5m]))) > 0.001
+        for: 5m
+        annotations: { summary: "p99 from socket to fan-out is above 1 ms" }
+      - alert: RedisDown
+        expr: md_redis_up == 0
+        for: 1m
+        annotations: { summary: "Hot state is not reaching Redis (live streams are not affected)" }

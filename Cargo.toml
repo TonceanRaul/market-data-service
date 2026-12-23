@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/engine", "crates/service"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+# A panic anywhere ends the process, and Docker/ECS restarts it. Otherwise a dead feed task could hide
+# inside a server that still looks healthy.
+panic = "abort"
+codegen-units = 1
+lto = "thin"
+debug = "line-tables-only" # readable stack traces and perf profiles

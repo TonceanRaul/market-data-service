@@ -1,0 +1,10 @@
+# Overrides docker-compose.yml: real public market data (no account or key needed).
+services:
+  market-data:
+    environment:
+      BINANCE_URL: wss://stream.binance.com:9443
+      COINBASE_URL: wss://ws-feed.exchange.coinbase.com
+    depends_on: !override
+      redis: { condition: service_healthy }
+  feed-sim:
+    profiles: [never]

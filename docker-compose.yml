@@ -1,0 +1,55 @@
+# The full stack with simulated exchanges (works offline):   docker compose up -d --build
+# With the real Binance and Coinbase feeds:
+#   docker compose -f docker-compose.yml -f docker-compose.live.yml up -d --build
+#
+# Every port is published on 127.0.0.1 only.
+name: market-data
+
+services:
+  market-data:
+    build: .
+    image: market-data
+    environment:
+      BINANCE_URL: ws://feed-sim:9000
+      COINBASE_URL: ws://feed-sim:9000
+      REDIS_URL: redis://redis:6379
+      WAIT_STRATEGY: ${WAIT_STRATEGY:-backoff} # spin = lowest latency, uses 2 full cores
+    ports: ["127.0.0.1:50051:50051", "127.0.0.1:9100:9100"]
+    networks:
+      default:
+        # The same DNS name as in AWS, so both use the same Prometheus configuration.
+        aliases: [market-data.marketdata.internal]
+    depends_on:
+      redis: { condition: service_healthy }
+      feed-sim: { condition: service_started }
+    restart: unless-stopped
+
+  feed-sim:
+    image: market-data
+    build: .
+    command: [feed-sim]
+    environment:
+      SIM_RATE: ${SIM_RATE:-2000} # messages per second, per exchange
+      SIM_GAP_PCT: ${SIM_GAP_PCT:-0}
+    healthcheck: { disable: true }
+    restart: unless-stopped
+
+  redis:
+    image: redis:8.12.2-alpine
+    command: [redis-server, --save, "", --appendonly, "no", --maxmemory, 64mb, --maxmemory-policy, volatile-ttl]
+    healthcheck: { test: [CMD, redis-cli, ping], interval: 5s, timeout: 3s, retries: 10 }
+    ports: ["127.0.0.1:6379:6379"]
+    restart: unless-stopped
+
+  prometheus:
+    build: deploy/prometheus
+    ports: ["127.0.0.1:9090:9090"]
+    restart: unless-stopped
+
+  grafana:
+    build: deploy/grafana
+    ports: ["127.0.0.1:3000:3000"]
+    environment:
+      PROMETHEUS_URL: http://prometheus:9090
+    depends_on: [prometheus]
+    restart: unless-stopped

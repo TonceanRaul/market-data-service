@@ -1,0 +1,113 @@
+# Every push and pull request: checks, then the full stack is built, started and tested on x86 and ARM.
+# Pushes to main also publish the tested image to the GitHub Container Registry (ghcr.io).
+# Nothing here has AWS credentials; deployment to AWS is manual (see README).
+# Actions are pinned to commit SHAs (a tag can be moved to other code; a SHA cannot).
+name: ci-cd
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  cpp:
+    name: C++ (ASan, UBSan, TSan)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: bash crates/engine/cpp/run-tests.sh
+      - name: Dashboards match their generator
+        run: python3 deploy/grafana/make-dashboard.py && git diff --exit-code deploy/grafana
+
+  rust:
+    name: Rust (fmt, clippy, tests)
+    runs-on: ubuntu-24.04
+    services:
+      redis:
+        image: redis:8.12.2-alpine
+        ports: ["6379:6379"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked -- --include-ignored
+        env:
+          REDIS_TEST_URL: redis://localhost:6379
+
+  infra:
+    name: Infra (typecheck, synth, cdk-nag)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: infra/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npx cdk synth --quiet -c account=111111111111
+
+  image:
+    name: Build, start and test (${{ matrix.arch }})
+    needs: [cpp, rust, infra]
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm } # native: no emulation, and tests real ARM hardware
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write # only used on main
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: docker compose build
+      - run: docker compose up -d
+      - run: bash deploy/smoke-test.sh
+      - name: Logs
+        if: failure()
+        run: docker compose ps -a && docker compose logs --tail 100
+      - name: Publish the tested image
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}-${{ matrix.arch }}"
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag market-data "$image"
+          docker push "$image"
+
+  release:
+    name: Release image (latest)
+    needs: image
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    steps:
+      # One name for both processors: Docker picks the right one.
+      - env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create -t "$image:latest" -t "$image:$GITHUB_SHA" \
+            "$image:$GITHUB_SHA-amd64" "$image:$GITHUB_SHA-arm64"
