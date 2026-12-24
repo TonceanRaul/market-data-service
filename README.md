@@ -104,6 +104,8 @@ server's socket read to the decoded message in the client, in microseconds:
 
 - Inside the service (socket to fan-out) the median with `spin` is about **1 µs**. The rest is gRPC, the kernel's
   network stack and waking up the client.
+- **On AWS** (one shared ARM CPU, real feeds, socket to fan-out): median 20 µs and p99 about 70 µs, with an average CPU use of
+  19%. Before the shorter sleep it was 63 and 146 µs, at 8%. Now and then p99 jumps for a minute or two, as on any shared server.
 - Parsing takes about 170 ns for a Binance trade and 240 ns for a Coinbase ticker.
 - `backoff` sleeps when idle, at two points; that is most of its latency. `spin` never sleeps and uses two whole
   cores.
