@@ -6,7 +6,7 @@ A service in **C++ and Rust** that reads exchange feeds over WebSocket, normaliz
 pipeline** and serves them over **gRPC**. The hot state is kept in **Redis**, latency histograms go to
 **Prometheus and Grafana**, and everything runs in **Docker**, locally or on **AWS** (ECS Fargate).
 
-The live website is the stack output `SiteUrl`.
+**Live website: https://d2o2z06762au0b.cloudfront.net** (it shows a recording while the service is switched off)
 
 ```mermaid
 flowchart LR
