@@ -17,6 +17,10 @@ groups:
         expr: rate(md_feed_messages_total{result="parse_error"}[5m]) > 0
         for: 5m
         annotations: { summary: "{{ $labels.exchange }} sends messages we cannot read: has the format changed?" }
+      - alert: OrderBookNotSynced
+        expr: md_book_synced == 0
+        for: 1m
+        annotations: { summary: "No correct order book for {{ $labels.symbol }}" }
       - alert: PipelineSlow
         expr: histogram_quantile(0.99, sum by (le) (rate(md_stage_latency_seconds_bucket{stage="total"}[5m]))) > 0.001
         for: 5m

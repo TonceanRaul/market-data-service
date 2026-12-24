@@ -16,7 +16,13 @@ export interface Live {
   now_ms: number; uptime_s: number; window_s: number;
   instruments: Instrument[]; recent: Prices;
   latency: { stages: { stage: string; p50_us: number | null; p99_us: number | null }[]; bounds_us: number[]; counts: number[] };
-  feeds: Feed[]; redis_up: boolean;
+  feeds: Feed[]; redis_up: boolean; books?: Book[];
+}
+/** The best levels as [price, quantity], best first. */
+export interface Book {
+  exchange: string; symbol: string; coin: string; synced: boolean;
+  bids: [number, number][]; asks: [number, number][];
+  age_ms: number; updates: number; gaps: number;
 }
 export type Mode = 'connecting' | 'live' | 'recorded' | 'offline';
 /** One point per second: the time, then a mid price per instrument. */

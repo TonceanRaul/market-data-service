@@ -9,11 +9,13 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use engine::{EngineBuilder, EngineConfig, Exchange};
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tonic::transport::server::TcpIncoming;
 use tracing::{info, warn};
 
+use crate::books;
 use crate::config::{Config, WaitStrategy};
 use crate::dispatcher::Dispatcher;
 use crate::feeds::Feed;
@@ -104,6 +106,7 @@ impl App {
 
         let stop = CancellationToken::new();
         let feeds = TaskTracker::new();
+        let books = books::start(&cfg, &instruments, &metrics, &feeds, &stop);
         for ((exchange, url), producer) in exchanges.into_iter().zip(producers) {
             let feed = Feed {
                 exchange,
@@ -127,6 +130,7 @@ impl App {
             latest_reader.clone(),
             instruments.clone(),
             names.clone(),
+            books.clone(),
         );
         servers.spawn(site.clone().run(stop.clone()));
         let router = http::router(HttpState {
@@ -152,6 +156,8 @@ impl App {
             latest: latest_reader,
             hub: hub.clone(),
             metrics: metrics.clone(),
+            books,
+            book_streams: Arc::new(Semaphore::new(cfg.max_subscribers)),
         });
         health.set_serving::<MarketDataServer<MarketDataService>>().await;
         let reflection = tonic_reflection::server::Builder::configure()

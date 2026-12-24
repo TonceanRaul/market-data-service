@@ -6,8 +6,8 @@ use clap::{Parser, Subcommand};
 use hdrhistogram::Histogram;
 use market_data::feeds::wall_ns;
 use market_data::proto::{
-    market_data_client::MarketDataClient, tick::Body, Exchange, Filter, GetSnapshotRequest, Side,
-    SubscribeRequest, Tick,
+    market_data_client::MarketDataClient, tick::Body, BookLevel, Exchange, Filter, GetSnapshotRequest,
+    ListInstrumentsRequest, OrderBook, Side, SubscribeBookRequest, SubscribeRequest, Tick,
 };
 use market_data::redis_state::format_fixed;
 
@@ -33,6 +33,15 @@ enum Command {
     Watch,
     /// Print the latest quote and trade of each instrument.
     Snapshot,
+    /// Print the order book each time it changes (only Binance symbols have one).
+    Book {
+        /// Levels per side, up to 20.
+        #[arg(long, default_value_t = 10)]
+        depth: u32,
+        /// Stop when each book has been shown once.
+        #[arg(long)]
+        once: bool,
+    },
     /// Measure latency from the server's socket to this client. Both must run on the same machine,
     /// because it compares their clocks.
     Bench {
@@ -74,13 +83,28 @@ fn show(t: &Tick) {
     println!("{exchange:<9}{:<10}{body}{missed}{cached}", t.symbol);
 }
 
+fn show_book(b: &OrderBook) {
+    let state = if b.synced { "" } else { "  [not in sync]" };
+    println!("{:<10} update {}{state}", b.symbol, b.update_id);
+    let cell = |l: Option<&BookLevel>| {
+        l.map_or_else(Default::default, |l| {
+            (format_fixed(l.price_e8), format_fixed(l.quantity_e8))
+        })
+    };
+    for i in 0..b.bids.len().max(b.asks.len()) {
+        let ((bid, bid_qty), (ask, ask_qty)) = (cell(b.bids.get(i)), cell(b.asks.get(i)));
+        println!("{bid_qty:>16} {bid:>14} | {ask:<14} {ask_qty}");
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let endpoint = tonic::transport::Endpoint::new(args.addr)?.tcp_nodelay(true);
     let mut client = MarketDataClient::new(endpoint.connect().await?);
+    let symbols: Vec<String> = args.symbols.iter().map(|s| s.to_ascii_uppercase()).collect();
     let filter = Some(Filter {
-        symbols: args.symbols,
+        symbols: symbols.clone(),
         exchanges: vec![],
     });
 
@@ -90,6 +114,29 @@ async fn main() -> anyhow::Result<()> {
             .await?
             .into_inner();
         reply.ticks.iter().for_each(show);
+        return Ok(());
+    }
+    if let Command::Book { depth, once } = args.command {
+        let request = SubscribeBookRequest { filter, depth };
+        let mut stream = client.subscribe_book(request).await?.into_inner();
+        let mut seen = std::collections::HashSet::new();
+        let books = client
+            .list_instruments(ListInstrumentsRequest {})
+            .await?
+            .into_inner();
+        let wanted = books.instruments.iter().filter(|i| {
+            i.exchange() == Exchange::Binance && (symbols.is_empty() || symbols.contains(&i.symbol))
+        });
+        let wanted = wanted.count();
+        while let Some(book) = stream.message().await? {
+            if once && (!book.synced || !seen.insert(book.symbol.clone())) {
+                continue;
+            }
+            show_book(&book);
+            if once && seen.len() == wanted {
+                break;
+            }
+        }
         return Ok(());
     }
     let snapshot_first = matches!(args.command, Command::Watch);

@@ -48,6 +48,11 @@ pub struct Metrics {
     update_age: GaugeVec,
     pub traded_value: CounterVec,
     pub trades: IntCounterVec,
+    /// Order books, by symbol.
+    pub book_synced: IntGaugeVec,
+    pub book_updates: IntCounterVec,
+    pub book_resyncs: IntCounterVec,
+    pub book_latency: Histogram,
     pub subscribers: IntGauge,
     pub subscriber_dropped: IntCounter,
     pub redis_flush: Histogram,
@@ -154,6 +159,26 @@ impl Metrics {
                 ),
                 &["exchange", "symbol", "coin", "aggressor"]
             )),
+            book_synced: reg!(IntGaugeVec::new(
+                opts!("md_book_synced", "1 while the order book is correct"),
+                &["symbol"]
+            )),
+            book_updates: reg!(IntCounterVec::new(
+                opts!("md_book_updates_total", "Changes applied to the order book"),
+                &["symbol"]
+            )),
+            book_resyncs: reg!(IntCounterVec::new(
+                opts!(
+                    "md_book_resyncs_total",
+                    "Times the order book was discarded and loaded again, by reason"
+                ),
+                &["symbol", "reason"]
+            )),
+            book_latency: reg!(Histogram::with_opts(histogram_opts!(
+                "md_book_latency_seconds",
+                "From WebSocket receive until the changed order book is published",
+                LATENCY_BUCKETS.to_vec()
+            ))),
             subscribers: reg!(IntGauge::new("md_subscribers", "Active gRPC subscriptions")),
             subscriber_dropped: reg!(IntCounter::new(
                 "md_subscriber_dropped_total",
@@ -187,6 +212,19 @@ impl Metrics {
             }
         }
         Ok(m)
+    }
+
+    /// So that rates and alerts work before the first event.
+    pub fn create_book_series(&self, symbol: &str) {
+        self.book_synced.with_label_values(&[symbol]).set(0);
+        self.book_updates.with_label_values(&[symbol]);
+        for reason in engine::BookError::ALL
+            .map(|e| e.name())
+            .iter()
+            .chain(&["connection"])
+        {
+            self.book_resyncs.with_label_values(&[symbol, reason]);
+        }
     }
 
     /// Copies the latest live prices into the gauges. Values loaded from Redis are left out: a chart

@@ -3,6 +3,7 @@ services:
   market-data:
     environment:
       BINANCE_URL: wss://stream.binance.com:9443
+      BINANCE_API_URL: wss://ws-api.binance.com:443/ws-api/v3
       COINBASE_URL: wss://ws-feed.exchange.coinbase.com
     depends_on: !override
       redis: { condition: service_healthy }

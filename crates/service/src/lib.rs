@@ -5,10 +5,13 @@
 //!                                                               |
 //!                                                               +-> latest (seqlock) -> Redis, snapshots
 //! ```
+//! The full order books ([`books`]) take a separate path with their own connections.
+//!
 //! Everything between the socket and the gRPC streams is lock-free. Redis and metrics are read off to
 //! the side: if they are slow or down, ticks keep flowing.
 
 pub mod app;
+pub mod books;
 pub mod config;
 pub mod dispatcher;
 pub mod feeds;
@@ -20,6 +23,7 @@ pub mod latest;
 pub mod metrics;
 pub mod redis_state;
 pub mod sim;
+mod sim_book;
 pub mod site;
 
 pub mod proto {

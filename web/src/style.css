@@ -1,7 +1,7 @@
 :root {
   color-scheme: light;
   --page: #ffffff; --surface: #f6f6f4; --ink: #191919; --muted: #666666; --line: #e2e2de;
-  --binance: #257de0; --coinbase: #f47230; --bar: #257de0; --good: #0aac23; --warn: #b06f00;
+  --binance: #257de0; --coinbase: #f47230; --bar: #257de0; --good: #0aac23; --warn: #b06f00; --depth: #dbeafc;
   --mono: ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, monospace;
   font: 16px/1.55 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   color: var(--ink); background: var(--page);
@@ -11,7 +11,7 @@
   :root {
     color-scheme: dark;
     --page: #191919; --surface: #222222; --ink: #efefef; --muted: #a3a3a3; --line: #353535;
-    --binance: #338ced; --coinbase: #e76624; --bar: #338ced; --warn: #fbb315;
+    --binance: #338ced; --coinbase: #e76624; --bar: #338ced; --warn: #fbb315; --depth: #1d3a58;
   }
 }
 @media (prefers-reduced-motion: reduce) { :root { scroll-behavior: auto; } }
@@ -90,6 +90,14 @@ details { margin-top: 14px; }
 summary { cursor: pointer; color: var(--muted); }
 #price-table { max-width: 560px; }
 
+.ladder { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; margin-top: 20px; }
+.ladder .empty { grid-column: 1 / -1; }
+.ladder caption { text-align: left; font-weight: 600; padding-bottom: 4px; }
+.ladder tbody tr { background: linear-gradient(to right, var(--depth) var(--share), transparent var(--share)); }
+.ladder th, .ladder td { padding-block: 6px; }
+.ladder tbody th { padding-left: 8px; }
+.ladder td:last-child, .ladder thead th:last-child { padding-right: 8px; }
+
 .stages { list-style: none; display: grid; grid-template-columns: repeat(3, 1fr); margin-top: 24px; background: var(--surface); border-radius: 12px; }
 .stages li { padding: 22px 24px; position: relative; color: var(--muted); font-size: 0.92rem; }
 .stages li + li { border-left: 1px solid var(--line); }
@@ -123,6 +131,10 @@ footer { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: 72px; paddin
   .decisions { grid-template-columns: repeat(2, 1fr); }
 }
 @media (max-width: 620px) {
+  .ladder { gap: 12px; font-size: 0.85rem; }
+  .ladder tr > :last-child { display: none; }
+  .ladder th, .ladder td { padding-left: 6px; }
+  .ladder td { padding-right: 6px; }
   .wrap { padding-inline: 16px; }
   .facts { grid-template-columns: repeat(2, 1fr); }
   .stages, .decisions { grid-template-columns: 1fr; }

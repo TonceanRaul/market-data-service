@@ -5,27 +5,35 @@
 //! disconnects misses trades and sees a gap in the ids when it comes back.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use tokio::time::MissedTickBehavior;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
+use tokio_tungstenite::WebSocketStream;
 use tracing::info;
 
 use crate::feeds::wall_ns;
+use crate::sim_book::SimBook;
 
 #[derive(Debug, Clone)]
 pub struct SimConfig {
     /// Messages per second, for each exchange.
     pub rate: u32,
-    /// Percentage of trades that are never sent, to exercise gap detection.
+    /// Percentage of trades and order book changes that are never sent, to exercise gap detection.
     pub gap_pct: f64,
 }
+
+const COINS: [(&str, f64); 3] = [("BTC", 98_000.0), ("ETH", 3_400.0), ("SOL", 190.0)];
+
+/// Current prices in cents, in the order of `COINS`.
+type Prices = [Arc<AtomicI64>; 3];
 
 struct Market {
     base: &'static str,
@@ -35,9 +43,9 @@ struct Market {
 }
 
 /// xorshift64*: enough randomness for a price walk.
-struct Rng(u64);
+pub(crate) struct Rng(pub(crate) u64);
 impl Rng {
-    fn next(&mut self) -> f64 {
+    pub(crate) fn next(&mut self) -> f64 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;
@@ -112,10 +120,11 @@ fn next_message(m: &mut Market, binance: bool, gap_pct: f64, rng: &mut Rng) -> O
     })
 }
 
-async fn generate(binance: bool, cfg: SimConfig, tx: broadcast::Sender<Utf8Bytes>) {
+async fn generate(prices: Option<Prices>, cfg: SimConfig, tx: broadcast::Sender<Utf8Bytes>) {
+    let binance = prices.is_some();
     // Ids start from the clock, so they keep growing if the simulator restarts.
     let first_id = (wall_ns() / 1_000_000) as u64;
-    let mut markets = [("BTC", 98_000.0), ("ETH", 3_400.0), ("SOL", 190.0)].map(|(base, price)| Market {
+    let mut markets = COINS.map(|(base, price)| Market {
         base,
         price,
         trade_id: first_id,
@@ -135,45 +144,72 @@ async fn generate(binance: bool, cfg: SimConfig, tx: broadcast::Sender<Utf8Bytes
             if let Some(msg) = next_message(&mut markets[i], binance, cfg.gap_pct, &mut rng) {
                 let _ = tx.send(msg.into()); // an error only means that nobody is connected
             }
+            if let Some(prices) = &prices {
+                prices[i].store((markets[i].price * 100.0) as i64, Relaxed);
+            }
             sent += 1;
         }
     }
 }
 
-/// Serves until dropped. The path decides the format: `/stream?streams=...` is Binance, else Coinbase.
+struct Exchanges {
+    binance: broadcast::Sender<Utf8Bytes>,
+    coinbase: broadcast::Sender<Utf8Bytes>,
+    books: Vec<Arc<SimBook>>,
+}
+
+/// Serves until dropped. The path decides what a client gets:
+/// `/stream?streams=...` Binance trades and quotes, `/ws/btcusdt@depth@100ms` Binance book changes,
+/// `/ws-api/v3` Binance book snapshots, anything else Coinbase.
 pub async fn serve(listener: TcpListener, cfg: SimConfig) -> Result<()> {
     let binance = broadcast::channel(65_536).0;
     let coinbase = broadcast::channel(65_536).0;
     let mut tasks = tokio::task::JoinSet::new();
-    tasks.spawn(generate(true, cfg.clone(), binance.clone()));
-    tasks.spawn(generate(false, cfg, coinbase.clone()));
-    let feeds = Arc::new((binance, coinbase));
+    let prices = COINS.map(|(_, price)| Arc::new(AtomicI64::new((price * 100.0) as i64)));
+    let mut books = Vec::new();
+    for ((base, _), price) in COINS.iter().zip(&prices) {
+        let first_id = (wall_ns() / 1_000_000) as u64;
+        let book = Arc::new(SimBook::new(format!("{base}USDT"), price.clone(), first_id));
+        tasks.spawn(book.clone().run(cfg.gap_pct));
+        books.push(book);
+    }
+    tasks.spawn(generate(Some(prices), cfg.clone(), binance.clone()));
+    tasks.spawn(generate(None, cfg, coinbase.clone()));
+    let exchanges = Arc::new(Exchanges {
+        binance,
+        coinbase,
+        books,
+    });
     loop {
         let (stream, peer) = listener.accept().await?;
-        let feeds = feeds.clone();
+        let exchanges = exchanges.clone();
         tasks.spawn(async move {
-            let result = client(stream, peer, &feeds.0, &feeds.1).await;
+            let result = client(stream, peer, &exchanges).await;
             info!(%peer, ?result, "client left");
         });
         while tasks.try_join_next().is_some() {} // forget finished connections
     }
 }
 
-async fn client(
-    stream: TcpStream,
-    peer: SocketAddr,
-    binance: &broadcast::Sender<Utf8Bytes>,
-    coinbase: &broadcast::Sender<Utf8Bytes>,
-) -> Result<()> {
+async fn client(stream: TcpStream, peer: SocketAddr, exchanges: &Exchanges) -> Result<()> {
     stream.set_nodelay(true)?;
-    let mut is_binance = false;
+    let mut path = String::new();
     #[allow(clippy::result_large_err)] // the signature is given by tungstenite
     let callback = |req: &Request, res: Response| {
-        is_binance = req.uri().path() == "/stream";
+        path = req.uri().path().to_owned();
         Ok(res)
     };
     let mut ws = tokio_tungstenite::accept_hdr_async(stream, callback).await?;
-    if !is_binance {
+    if path == "/ws-api/v3" {
+        return answer_requests(ws, &exchanges.books).await;
+    }
+    let mut rx = if path == "/stream" {
+        exchanges.binance.subscribe()
+    } else if let Some(stream) = path.strip_prefix("/ws/") {
+        let native = stream.trim_end_matches("@depth@100ms").to_ascii_uppercase();
+        let book = exchanges.books.iter().find(|b| b.native == native);
+        book.context("unknown symbol")?.changes.subscribe()
+    } else {
         // Coinbase sends nothing until the client subscribes.
         let request = ws.next().await;
         if !matches!(&request, Some(Ok(Message::Text(t))) if t.contains("subscribe")) {
@@ -185,9 +221,9 @@ async fn client(
         }
         ws.send(Message::text(r#"{"type":"subscriptions","channels":[]}"#))
             .await?;
-    }
-    info!(%peer, is_binance, "client connected");
-    let mut rx = if is_binance { binance } else { coinbase }.subscribe();
+        exchanges.coinbase.subscribe()
+    };
+    info!(%peer, path, "client connected");
     loop {
         tokio::select! {
             incoming = ws.next() => match incoming {
@@ -201,6 +237,24 @@ async fn client(
             },
         }
     }
+}
+
+/// Binance's request API, as far as it is needed: `{"id":1,"method":"depth","params":{...}}`.
+async fn answer_requests(mut ws: WebSocketStream<TcpStream>, books: &[Arc<SimBook>]) -> Result<()> {
+    while let Some(msg) = ws.next().await {
+        let Message::Text(text) = msg? else { continue };
+        let request: serde_json::Value = serde_json::from_str(&text)?;
+        let params = &request["params"];
+        let book = books
+            .iter()
+            .find(|b| request["method"] == "depth" && params["symbol"] == b.native.as_str());
+        let reply = match book {
+            Some(book) => book.snapshot(params["limit"].as_u64().unwrap_or(100) as usize),
+            None => r#"{"id":1,"status":400,"error":{"code":-1121,"msg":"Invalid symbol."}}"#.into(),
+        };
+        ws.send(Message::text(reply)).await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

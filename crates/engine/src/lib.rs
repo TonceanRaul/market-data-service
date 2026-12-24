@@ -4,11 +4,13 @@
 //! [`FeedProducer`] and [`TickConsumer`] cannot be cloned, and their methods take `&mut self`. The
 //! engine stops and is freed when the last handle is dropped.
 
+mod book;
 mod ffi;
 
 use std::ffi::{c_char, c_int};
 use std::sync::Arc;
 
+pub use book::{Book, BookError, BookTop, Level, BOOK_TOP};
 pub use ffi::{FeedStats, Tick, TICK_WORDS};
 
 /// Prices and quantities are integers in units of 1/SCALE.

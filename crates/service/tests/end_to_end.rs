@@ -6,7 +6,7 @@ use std::time::Duration;
 use clap::Parser;
 use market_data::proto::{
     market_data_client::MarketDataClient, tick::Body, Exchange, Filter, GetSnapshotRequest,
-    ListInstrumentsRequest, SubscribeRequest, Tick, TickKind,
+    ListInstrumentsRequest, OrderBook, SubscribeBookRequest, SubscribeRequest, Tick, TickKind,
 };
 use market_data::{app::App, config::Config, sim};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -32,6 +32,7 @@ fn config(sim: &str) -> Config {
         "--http-addr=127.0.0.1:0",
         &format!("--binance-url={url}"),
         &format!("--coinbase-url={url}"),
+        &format!("--binance-api-url={url}/ws-api/v3"),
     ])
 }
 
@@ -62,6 +63,37 @@ async fn http_get(app: &App, path: &str) -> String {
     let mut out = String::new();
     s.read_to_string(&mut out).await.unwrap();
     out
+}
+
+type BookStream = tonic::Streaming<OrderBook>;
+
+async fn open_books(app: &App, symbols: &[&str], depth: u32) -> Result<BookStream, tonic::Status> {
+    let mut client = MarketDataClient::connect(format!("http://{}", app.grpc_addr))
+        .await
+        .unwrap();
+    let filter = Some(Filter {
+        symbols: symbols.iter().map(|s| s.to_string()).collect(),
+        ..Default::default()
+    });
+    let reply = client
+        .subscribe_book(SubscribeBookRequest { filter, depth })
+        .await?;
+    Ok(reply.into_inner())
+}
+
+/// The next book. Checks what must hold for every book that a client ever gets.
+async fn next_book(books: &mut BookStream) -> OrderBook {
+    let next = tokio::time::timeout(Duration::from_secs(20), books.message());
+    let b = next.await.expect("no order book").unwrap().expect("stream ended");
+    if b.synced {
+        assert!(b.bids.windows(2).all(|w| w[0].price_e8 > w[1].price_e8));
+        assert!(b.asks.windows(2).all(|w| w[0].price_e8 < w[1].price_e8));
+        assert!(b.bids[0].price_e8 < b.asks[0].price_e8, "crossed");
+        assert!(b.bids.iter().chain(&b.asks).all(|l| l.quantity_e8 > 0));
+    } else {
+        assert!(b.bids.is_empty() && b.asks.is_empty() && b.update_id == 0);
+    }
+    b
 }
 
 fn metric(text: &str, name: &str) -> f64 {
@@ -225,6 +257,58 @@ async fn ticks_flow_from_both_exchanges_to_grpc() {
     tokio::time::timeout(Duration::from_secs(4), app.shutdown())
         .await
         .expect("shutdown hangs");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn order_books_are_complete_and_stay_in_sync() {
+    let (sim, _sim) = start_sim("127.0.0.1:0", 0.0).await;
+    let app = App::start(config(&sim)).await.unwrap();
+    let mut books = open_books(&app, &[], 0).await.unwrap();
+    let mut updates: HashMap<String, Vec<u64>> = HashMap::new();
+    while updates.len() < 3 || updates.values().any(|u| u.len() < 10) {
+        let b = next_book(&mut books).await;
+        if b.synced {
+            assert_eq!((b.bids.len(), b.asks.len()), (20, 20));
+            updates.entry(b.symbol).or_default().push(b.update_id);
+        }
+    }
+    assert!(updates.values().all(|u| u.windows(2).all(|w| w[0] < w[1])));
+
+    let mut one = open_books(&app, &["ETH-USDT"], 5).await.unwrap();
+    let b = next_book(&mut one).await; // the current book comes at once
+    assert_eq!((b.symbol.as_str(), b.synced, b.bids.len()), ("ETH-USDT", true, 5));
+
+    let code = |r: Result<BookStream, tonic::Status>| r.err().map(|e| e.code());
+    let invalid = Some(tonic::Code::InvalidArgument);
+    assert_eq!(code(open_books(&app, &["BTC-USD"], 0).await), invalid); // Coinbase
+    assert_eq!(code(open_books(&app, &[], 21).await), invalid);
+
+    let m = http_get(&app, "/metrics").await;
+    assert_eq!(metric(&m, "md_book_synced{symbol=\"BTC-USDT\"}"), 1.0);
+    for line in m.lines().filter(|l| l.starts_with("md_book_resyncs_total{")) {
+        assert!(line.ends_with(" 0"), "{line}");
+    }
+    tokio::time::timeout(Duration::from_secs(4), app.shutdown())
+        .await
+        .expect("shutdown hangs");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_change_invalidates_the_book_until_it_is_reloaded() {
+    let (sim, _sim) = start_sim("127.0.0.1:0", 20.0).await;
+    let app = App::start(config(&sim)).await.unwrap();
+    let mut books = open_books(&app, &["BTC-USDT"], 0).await.unwrap();
+    let mut history = Vec::new(); // synced, lost, synced again
+    while history != [true, false, true] {
+        let synced = next_book(&mut books).await.synced;
+        if history.last() != Some(&synced) && (synced || !history.is_empty()) {
+            history.push(synced);
+        }
+    }
+    let m = http_get(&app, "/metrics").await;
+    let gaps = metric(&m, "md_book_resyncs_total{reason=\"gap\",symbol=\"BTC-USDT\"}");
+    assert!(gaps >= 1.0);
+    app.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

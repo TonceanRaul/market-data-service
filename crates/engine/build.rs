@@ -3,7 +3,7 @@ fn main() {
     cc::Build::new()
         .cpp(true)
         .std("c++20")
-        .files(["cpp/engine.cpp", "cpp/normalize.cpp"])
+        .files(["cpp/engine.cpp", "cpp/normalize.cpp", "cpp/book.cpp"])
         .flag_if_supported("-pthread")
         .compile("md_engine");
 }

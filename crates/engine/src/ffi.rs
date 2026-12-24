@@ -58,10 +58,59 @@ pub struct FeedStats {
     pub queue_depth: u64,
 }
 
+pub const BOOK_TOP: usize = 20;
+pub const BOOK_OK: c_int = 0;
+pub const BOOK_OLD: c_int = 1;
+pub const BOOK_NOT_LOADED: c_int = 2;
+pub const BOOK_GAP: c_int = 3;
+pub const BOOK_CROSSED: c_int = 5;
+pub const BOOK_OUT_OF_RANGE: c_int = 6;
+
+#[repr(C)]
+pub struct MdBook {
+    _opaque: [u8; 0],
+}
+
+/// One price level, scaled by [`crate::SCALE`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Level {
+    pub px: i64,
+    pub qty: i64,
+}
+
+/// The best levels of a book. See `md_book_top` in engine.h.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BookTop {
+    pub update_id: u64,
+    pub exchange_ts_ns: i64,
+    bids: [Level; BOOK_TOP],
+    asks: [Level; BOOK_TOP],
+    bid_count: u32,
+    ask_count: u32,
+}
+
+impl BookTop {
+    /// Best first.
+    pub fn bids(&self) -> &[Level] {
+        &self.bids[..self.bid_count as usize]
+    }
+    pub fn asks(&self) -> &[Level] {
+        &self.asks[..self.ask_count as usize]
+    }
+}
+
 pub const PUSH_OK: c_int = 0;
 pub const PUSH_FULL: c_int = 1;
 
 extern "C" {
+    pub fn md_book_new() -> *mut MdBook;
+    pub fn md_book_free(b: *mut MdBook);
+    pub fn md_book_load(b: *mut MdBook, json: *const u8, len: usize, limit: usize) -> c_int;
+    pub fn md_book_apply(b: *mut MdBook, json: *const u8, len: usize) -> c_int;
+    pub fn md_book_get(b: *const MdBook, out: *mut BookTop) -> c_int;
+
     pub fn md_now_ns() -> u64;
     pub fn md_precise_sleep();
     pub fn md_engine_new(in_cap: usize, out_cap: usize, idle_sleep_us: u32, cpu: c_int) -> *mut MdEngine;

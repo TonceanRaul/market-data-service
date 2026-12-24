@@ -1,13 +1,15 @@
 use std::pin::Pin;
 use std::sync::Arc;
 
-use engine::{now_ns, Tick, KIND_QUOTE, SIDE_BUY, SIDE_SELL};
-use futures_util::{stream, Stream};
+use engine::{now_ns, Level, Tick, BOOK_TOP, KIND_QUOTE, SIDE_BUY, SIDE_SELL};
+use futures_util::{stream, Stream, StreamExt};
 use prometheus::Histogram;
+use tokio::sync::Semaphore;
 use tonic::{Request, Response, Status};
 
+use crate::books::{BookState, Books};
 use crate::hub::{Hub, SubscribeError, Subscription};
-use crate::instruments::Instruments;
+use crate::instruments::{Instrument, Instruments};
 use crate::latest::LatestReader;
 use crate::metrics::Metrics;
 use crate::proto::{self, market_data_server::MarketData, tick::Body};
@@ -21,6 +23,9 @@ pub struct MarketDataService {
     pub latest: LatestReader,
     pub hub: Arc<Hub>,
     pub metrics: Arc<Metrics>,
+    pub books: Books,
+    /// Limits the number of open book streams.
+    pub book_streams: Arc<Semaphore>,
 }
 
 pub fn to_proto(t: &Tick, instruments: &Instruments) -> proto::Tick {
@@ -56,6 +61,29 @@ pub fn to_proto(t: &Tick, instruments: &Instruments) -> proto::Tick {
     }
 }
 
+fn book_to_proto(state: &BookState, ins: &Instrument, depth: usize) -> proto::OrderBook {
+    let top = state.top.unwrap_or_default();
+    let levels = |side: &[Level]| {
+        let best = side.iter().take(depth);
+        best.map(|l| proto::BookLevel {
+            price_e8: l.px,
+            quantity_e8: l.qty,
+        })
+        .collect()
+    };
+    proto::OrderBook {
+        exchange: ins.exchange as i32,
+        symbol: ins.symbol.clone(),
+        synced: state.top.is_some(),
+        update_id: top.update_id,
+        exchange_time_ns: top.exchange_ts_ns,
+        receive_time_ns: state.recv_wall_ns,
+        bids: levels(top.bids()),
+        asks: levels(top.asks()),
+    }
+}
+
+type BookStream = Pin<Box<dyn Stream<Item = Result<proto::OrderBook, Status>> + Send>>;
 type BatchStream = Pin<Box<dyn Stream<Item = Result<proto::TickBatch, Status>> + Send>>;
 
 #[tonic::async_trait]
@@ -89,6 +117,52 @@ impl MarketData for MarketDataService {
             .map(|t| to_proto(&t, &self.instruments))
             .collect();
         Ok(Response::new(proto::GetSnapshotResponse { ticks }))
+    }
+
+    type SubscribeBookStream = BookStream;
+
+    async fn subscribe_book(
+        &self,
+        req: Request<proto::SubscribeBookRequest>,
+    ) -> Result<Response<Self::SubscribeBookStream>, Status> {
+        let req = req.into_inner();
+        let ids = self
+            .instruments
+            .select(req.filter.as_ref())
+            .map_err(Status::invalid_argument)?;
+        let depth = match req.depth as usize {
+            0 => BOOK_TOP,
+            d if d <= BOOK_TOP => d,
+            _ => return Err(Status::invalid_argument(format!("depth: at most {BOOK_TOP}"))),
+        };
+        let permit = self.book_streams.clone().try_acquire_owned();
+        let permit = permit.map_err(|_| Status::resource_exhausted("too many subscribers"))?;
+
+        let mut streams = Vec::new();
+        for id in ids {
+            let Some(mut state) = self.books.watch(id) else {
+                continue;
+            };
+            state.mark_changed(); // the current book comes first
+            let instruments = self.instruments.clone();
+            streams.push(Box::pin(stream::unfold(state, move |mut state| {
+                let instruments = instruments.clone();
+                async move {
+                    state.changed().await.ok()?; // an error means that the server shuts down
+                    let book = state.borrow_and_update().clone();
+                    let message = book_to_proto(&book, instruments.get(id), depth);
+                    Some((Ok(message), state))
+                }
+            })));
+        }
+        if streams.is_empty() {
+            return Err(Status::invalid_argument("these instruments have no order book"));
+        }
+        let all = stream::select_all(streams).map(move |message| {
+            let _held = &permit; // returned when the client leaves and the stream is dropped
+            message
+        });
+        Ok(Response::new(Box::pin(all)))
     }
 
     type SubscribeStream = BatchStream;

@@ -117,6 +117,34 @@ function renderPrices(live: Live): void {
   }
 }
 
+/** Significant digits instead of decimals: quantities range from 0.0001 BTC to 10,000 SOL. */
+const amount = (v: number): string => v.toLocaleString('en-US', { maximumSignificantDigits: v >= 1000 ? 6 : 4 });
+
+function renderBook(live: Live): void {
+  const book = live.books?.find((b) => b.coin === coin);
+  $('book').hidden = !book;
+  if (!book) return;
+  $('book-title').textContent = `Order book, ${book.symbol}`;
+  const total = (side: [number, number][]) => side.reduce((sum, [, qty]) => sum + qty, 0);
+  const most = Math.max(total(book.bids), total(book.asks));
+  const side = (name: string, title: string, levels: [number, number][]) => {
+    let sum = 0;
+    const rows = levels.map(([price, qty]) => {
+      sum += qty;
+      const line = row('td', [num(price, 2), amount(qty), amount(sum)]);
+      line.style.setProperty('--share', `${(sum / most) * 100}%`);
+      return line;
+    });
+    return el('table', { class: name }, el('caption', {}, title),
+      el('thead', {}, row('th', ['Price', `Quantity, ${book.coin}`, 'Total'])), el('tbody', {}, ...rows));
+  };
+  $('ladder').replaceChildren(...(book.synced
+    ? [side('bids', 'Buyers', book.bids), side('asks', 'Sellers', book.asks)]
+    : [el('p', { class: 'empty' }, 'Loading a new snapshot from Binance…')]));
+  $('book-state').textContent =
+    `${num(book.updates)} changes applied since the start, ${num(book.gaps)} ${book.gaps === 1 ? 'gap' : 'gaps'} found.`;
+}
+
 function renderLatency(live: Live): void {
   const stage = (name: string) => live.latency.stages.find((s) => s.stage === name);
   const total = stage('total');
@@ -136,6 +164,7 @@ function render(): void {
   if (!live) return;
   renderFacts(live);
   renderPrices(live);
+  renderBook(live);
   renderLatency(live);
 }
 $('price-table').closest('details')?.addEventListener('toggle', render);

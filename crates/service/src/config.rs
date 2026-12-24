@@ -22,6 +22,9 @@ pub struct Config {
 
     #[arg(long, env, default_value = "wss://stream.binance.com:9443")]
     pub binance_url: String,
+    /// Binance's request API, for order book snapshots. Empty turns the order books off.
+    #[arg(long, env, default_value = "wss://ws-api.binance.com:443/ws-api/v3")]
+    pub binance_api_url: String,
     /// Comma-separated BASE-QUOTE symbols; empty turns the exchange off.
     #[arg(
         long,

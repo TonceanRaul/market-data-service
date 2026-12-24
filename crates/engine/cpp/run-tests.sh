@@ -9,12 +9,12 @@ out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 
 if [[ "${1:-}" == bench ]]; then
-    $CXX $FLAGS -O3 normalize.cpp bench.cpp -o "$out/bench" && "$out/bench"
+    $CXX $FLAGS -O3 normalize.cpp book.cpp bench.cpp -o "$out/bench" && "$out/bench"
     exit
 fi
 for sanitizer in address,undefined thread; do
     echo "== -fsanitize=$sanitizer"
-    $CXX $FLAGS -O1 -g -fno-sanitize-recover=all -fsanitize=$sanitizer engine.cpp normalize.cpp tests.cpp -o "$out/tests"
+    $CXX $FLAGS -O1 -g -fno-sanitize-recover=all -fsanitize=$sanitizer engine.cpp normalize.cpp book.cpp tests.cpp -o "$out/tests"
     # ThreadSanitizer in older GCC versions fails under the kernel's address randomization: turn it
     # off for the test. (In Docker this needs --security-opt seccomp=unconfined.)
     setarch "$(uname -m)" -R "$out/tests"

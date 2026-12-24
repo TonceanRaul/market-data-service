@@ -13,6 +13,9 @@ service MarketData {
   rpc GetSnapshot(GetSnapshotRequest) returns (GetSnapshotResponse);
   // Live ticks. Under load, several ticks share one message.
   rpc Subscribe(SubscribeRequest) returns (stream TickBatch);
+  // The best levels of the order book, complete in every message: now, and after each change. A client
+  // that reads slowly skips versions, but always gets the newest. Only Binance instruments have a book.
+  rpc SubscribeBook(SubscribeBookRequest) returns (stream OrderBook);
 }
 
 enum Exchange {
@@ -64,6 +67,33 @@ message SubscribeRequest {
   repeated TickKind kinds = 2;
   // Start with the latest known tick of each instrument, then continue live.
   bool snapshot_first = 3;
+}
+
+message SubscribeBookRequest {
+  Filter filter = 1;
+  // Levels per side, 1 to 20. 0 means 20.
+  uint32 depth = 2;
+}
+
+message OrderBook {
+  Exchange exchange = 1;
+  string symbol = 2;
+  // False while the server has no correct book, e.g. because an update was lost and a new snapshot is
+  // being loaded. There are no levels then: a book that may be wrong is never sent.
+  bool synced = 3;
+  // The exchange's number of the last change in this book.
+  uint64 update_id = 4;
+  // When the exchange sent that change. 0 right after a snapshot, which has no time.
+  int64 exchange_time_ns = 5;
+  int64 receive_time_ns = 6;
+  // Best price first.
+  repeated BookLevel bids = 7;
+  repeated BookLevel asks = 8;
+}
+
+message BookLevel {
+  int64 price_e8 = 1;
+  int64 quantity_e8 = 2;
 }
 
 message TickBatch {

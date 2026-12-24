@@ -1,11 +1,14 @@
 // C++ tests, no framework. Run with sanitizers: see run-tests.sh.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "book.hpp"
 #include "engine.h"
 #include "normalize.hpp"
 #include "spsc_ring.hpp"
@@ -245,6 +248,153 @@ void engine_overload_is_bounded() {
     md_engine_free(e);
 }
 
+// ---------- Order book ----------
+
+using Levels = std::map<std::int64_t, std::int64_t>;  // whole numbers: price -> quantity
+
+std::string levels_json(const Levels& levels) {
+    std::string s = "[";
+    for (const auto& [px, qty] : levels) {
+        s += (s.size() > 1 ? ",[\"" : "[\"") + std::to_string(px) + ".00\",\"" + std::to_string(qty) + "\"]";
+    }
+    return s + "]";
+}
+std::string snapshot(std::uint64_t id, const Levels& bids, const Levels& asks) {
+    return R"({"id":1,"status":200,"result":{"lastUpdateId":)" + std::to_string(id) + R"(,"bids":)" +
+           levels_json(bids) + R"(,"asks":)" + levels_json(asks) + R"(},"rateLimits":[{"limit":6000}]})";
+}
+std::string change(std::uint64_t first, std::uint64_t last, const Levels& bids, const Levels& asks) {
+    return R"({"e":"depthUpdate","E":1766480400122,"s":"BTCUSDT","U":)" + std::to_string(first) + R"(,"u":)" +
+           std::to_string(last) + R"(,"b":)" + levels_json(bids) + R"(,"a":)" + levels_json(asks) + "}";
+}
+bool same(const BookSide& side, const Levels& want) {
+    Levels got;
+    for (const auto& l : side.levels()) got[l.px / kScale] = l.qty / kScale;
+    return got == want && got.size() == side.levels().size();
+}
+
+void book_follows_the_sequence() {
+    OrderBook b;
+    const Levels bids{{99, 1}, {98, 2}}, asks{{101, 3}, {102, 4}};
+    CHECK(b.apply(change(1, 2, {}, {})) == MD_BOOK_NOT_LOADED);
+    CHECK(b.load(snapshot(100, bids, asks), 5000) == MD_BOOK_OK);
+    CHECK(b.apply(change(90, 100, {{99, 9}}, {})) == MD_BOOK_OLD);  // before the snapshot: must change nothing
+    CHECK(same(b.bids(), bids) && same(b.asks(), asks));
+    CHECK(b.apply(change(98, 103, {{99, 0}, {97, 5}}, {{101, 7}})) == MD_BOOK_OK);  // the snapshot falls inside it
+    CHECK(same(b.bids(), {{98, 2}, {97, 5}}) && same(b.asks(), {{101, 7}, {102, 4}}));
+    CHECK(b.update_id() == 103 && b.exchange_ts_ns() == 1766480400122000000);
+    CHECK(b.apply(change(104, 104, {{50, 0}}, {})) == MD_BOOK_OK);  // removing an unknown level is fine
+
+    CHECK(b.apply(change(106, 107, {}, {})) == MD_BOOK_GAP);  // 105 is missing
+    CHECK(!b.valid());
+    CHECK(b.apply(change(105, 105, {}, {})) == MD_BOOK_NOT_LOADED);  // stays unusable until the next snapshot
+    CHECK(b.load(snapshot(110, bids, asks), 5000) == MD_BOOK_OK);
+    CHECK(b.apply(change(112, 113, {}, {})) == MD_BOOK_GAP);  // the snapshot is too old for this message
+
+    CHECK(b.load(snapshot(1, bids, asks), 5000) == MD_BOOK_OK);
+    CHECK(b.apply(change(2, 2, {{101, 1}}, {})) == MD_BOOK_CROSSED && !b.valid());
+    CHECK(b.load(snapshot(1, bids, asks), 5000) == MD_BOOK_OK);
+    CHECK(b.apply(change(2, 2, {}, {})) == MD_BOOK_OK);
+    CHECK(b.apply(change(2, 2, {}, {})) == MD_BOOK_GAP);  // ids went back
+    for (const char* bad : {"", "{}", R"({"id":1,"status":400,"error":{"code":-1121,"msg":"Invalid symbol."}})",
+                            R"({"lastUpdateId":1,"bids":[["1","1"],["1.0","2"]],"asks":[]})",
+                            R"({"lastUpdateId":1,"bids":[["1","-1"]],"asks":[]})",
+                            R"({"lastUpdateId":1,"bids":[["1"]],"asks":[]})"}) {
+        CHECK(b.load(bad, 5000) == MD_BOOK_MALFORMED && !b.valid());
+    }
+}
+
+// A snapshot has a limited number of levels. When the price leaves them, the book must say so instead of
+// showing the few levels it happens to know.
+void book_knows_its_range() {
+    Levels bids, asks;
+    for (std::int64_t i = 0; i < 30; ++i) bids[1000 - i] = asks[1001 + i] = 1;
+    OrderBook b;
+    CHECK(b.load(snapshot(1, bids, asks), 30) == MD_BOOK_OK);
+    CHECK(b.apply(change(2, 2, {{900, 5}}, {})) == MD_BOOK_OK);  // behind the last known level: ignored
+    CHECK(same(b.bids(), bids));
+    Levels gone;
+    for (std::int64_t i = 0; i < 10; ++i) gone[1000 - i] = 0;
+    CHECK(b.apply(change(3, 3, gone, {})) == MD_BOOK_OK);  // exactly 20 left
+    CHECK(b.apply(change(4, 4, {{990, 0}}, {})) == MD_BOOK_OUT_OF_RANGE && !b.valid());
+    // The same, but the snapshot had every level that exists: nothing is hidden.
+    CHECK(b.load(snapshot(1, {{5, 1}}, {{6, 1}}), 30) == MD_BOOK_OK);
+    CHECK(b.apply(change(2, 2, {{5, 0}, {1, 3}}, {})) == MD_BOOK_OK && same(b.bids(), {{1, 3}}));
+}
+
+// Random changes, compared with a simple reference implementation after each one.
+void book_matches_a_reference() {
+    std::uint64_t rng = 88172645463325252ull;
+    const auto next = [&](std::uint64_t n) {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        return static_cast<std::int64_t>(rng % n);
+    };
+    Levels bids, asks;
+    for (std::int64_t i = 0; i < 100; ++i) bids[4999 - i] = asks[5001 + i] = 1 + next(9);
+    md_book* b = md_book_new();
+    const auto bytes = [](const std::string& s) { return reinterpret_cast<const std::uint8_t*>(s.data()); };
+    std::string msg = snapshot(1, bids, asks);
+    CHECK(md_book_load(b, bytes(msg), msg.size(), 5000) == MD_BOOK_OK);
+    std::int64_t mid = 5000;
+    std::uint64_t id = 1;
+    for (int round = 0; round < 5000; ++round) {
+        mid += next(5) - 2;
+        Levels change_bids, change_asks;
+        for (const auto& [px, _] : bids) if (px >= mid) change_bids[px] = 0;
+        for (const auto& [px, _] : asks) if (px <= mid) change_asks[px] = 0;
+        for (int i = 0; i < 10; ++i) {
+            change_bids[mid - 1 - next(60)] = next(4);  // 0 one time in four
+            change_asks[mid + 1 + next(60)] = next(4);
+        }
+        for (const auto& [change, side] : {std::pair{&change_bids, &bids}, std::pair{&change_asks, &asks}}) {
+            for (const auto& [px, qty] : *change) {
+                if (qty) (*side)[px] = qty;
+                else side->erase(px);
+            }
+        }
+        const std::uint64_t last = id + 1 + static_cast<std::uint64_t>(next(5));
+        msg = change(id + 1, last, change_bids, change_asks);
+        id = last;
+        CHECK(md_book_apply(b, bytes(msg), msg.size()) == MD_BOOK_OK);
+        md_book_top top;
+        CHECK(md_book_get(b, &top) == MD_BOOK_OK && top.update_id == id);
+        CHECK(top.bid_count == std::min<std::size_t>(bids.size(), 20) && top.ask_count == std::min<std::size_t>(asks.size(), 20));
+        auto bid = bids.rbegin();
+        for (std::uint32_t i = 0; i < top.bid_count; ++i, ++bid) {
+            CHECK(top.bids[i].px == bid->first * kScale && top.bids[i].qty == bid->second * kScale);
+        }
+        auto ask = asks.begin();
+        for (std::uint32_t i = 0; i < top.ask_count; ++i, ++ask) {
+            CHECK(top.asks[i].px == ask->first * kScale && top.asks[i].qty == ask->second * kScale);
+        }
+    }
+    md_book_free(b);
+}
+
+void book_survives_hostile_input() {
+    std::uint64_t rng = 424242;
+    const auto next = [&] { return rng = rng * 6364136223846793005ull + 1442695040888963407ull, rng >> 33; };
+    const std::string snap = snapshot(1, {{99, 1}, {98, 2}}, {{101, 3}}), msg = change(2, 3, {{97, 5}}, {{101, 0}, {102, 1}});
+    for (std::size_t n = 0; n < msg.size(); ++n) {
+        OrderBook b;
+        CHECK(b.load(snap, 5000) == MD_BOOK_OK);
+        const std::vector<char> cut(msg.begin(), msg.begin() + static_cast<std::ptrdiff_t>(n));
+        CHECK(b.apply({cut.data(), cut.size()}) == MD_BOOK_MALFORMED && !b.valid());
+    }
+    for (int i = 0; i < 50'000; ++i) {
+        std::vector<char> s(snap.begin(), snap.end()), m(msg.begin(), msg.end());
+        OrderBook b;
+        if (i % 2) s[next() % s.size()] = static_cast<char>(next());
+        else m[next() % m.size()] = static_cast<char>(next());
+        (void)b.load({s.data(), s.size()}, 5000);
+        (void)b.apply({m.data(), m.size()});
+        const auto &bids = b.bids().levels(), &asks = b.asks().levels();
+        if (b.valid() && !bids.empty() && !asks.empty()) CHECK(bids.back().px < asks.back().px);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -257,5 +407,9 @@ int main() {
     hostile_input();
     engine_sequences_and_gaps();
     engine_overload_is_bounded();
+    book_follows_the_sequence();
+    book_knows_its_range();
+    book_matches_a_reference();
+    book_survives_hostile_input();
     std::puts("all C++ tests passed");
 }

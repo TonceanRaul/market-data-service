@@ -15,10 +15,32 @@ use tracing::{info, warn};
 use crate::instruments::exchange_name;
 use crate::metrics::Metrics;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// A connection that lasted this long was healthy: the next retry starts from the shortest delay.
 const HEALTHY_AFTER: Duration = Duration::from_secs(60);
+
+/// Delay before the next attempt: doubles after each failure, up to 30 seconds.
+pub struct Backoff {
+    first: Duration,
+    next: Duration,
+}
+
+impl Backoff {
+    pub fn new(first: Duration) -> Self {
+        Self { first, next: first }
+    }
+    /// `lasted`: how long the attempt that just failed had worked.
+    pub fn delay(&mut self, lasted: Duration) -> Duration {
+        if lasted > HEALTHY_AFTER {
+            self.next = self.first;
+        }
+        let delay = self.next;
+        self.next = (self.next * 2).min(MAX_BACKOFF);
+        // Up to 25% extra, so many servers don't all reconnect in the same instant.
+        delay + delay.mul_f64((now_ns() % 1000) as f64 / 4000.0)
+    }
+}
 
 pub struct Feed {
     pub exchange: Exchange,
@@ -66,7 +88,7 @@ pub fn endpoint(exchange: Exchange, base: &str, symbols: &[String]) -> (String, 
 impl Feed {
     pub async fn run(mut self, stop: CancellationToken) {
         let name = exchange_name(self.exchange);
-        let mut backoff = Duration::from_millis(250);
+        let mut backoff = Backoff::new(Duration::from_millis(250));
         loop {
             let started = tokio::time::Instant::now();
             let result = tokio::select! {
@@ -74,11 +96,7 @@ impl Feed {
                 r = self.session(name) => r,
             };
             self.metrics.feed_connected.with_label_values(&[name]).set(0);
-            if started.elapsed() > HEALTHY_AFTER {
-                backoff = Duration::from_millis(250);
-            }
-            // Up to 25% extra, so many servers don't all reconnect in the same instant.
-            let delay = backoff + backoff.mul_f64((now_ns() % 1000) as f64 / 4000.0);
+            let delay = backoff.delay(started.elapsed());
             if let Err(e) = result {
                 warn!(exchange = name, error = %format!("{e:#}"), retry_ms = delay.as_millis() as u64, "feed down");
             }
@@ -86,7 +104,6 @@ impl Feed {
                 _ = stop.cancelled() => break,
                 _ = tokio::time::sleep(delay) => {}
             }
-            backoff = (backoff * 2).min(MAX_BACKOFF);
         }
         self.metrics.feed_connected.with_label_values(&[name]).set(0);
     }
@@ -160,6 +177,18 @@ mod tests {
         let url = format!("wss://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { drop(listener.accept().await) }); // hangs up during the handshake
         assert!(tokio_tungstenite::connect_async(url).await.is_err());
+    }
+
+    #[test]
+    fn delays_grow_and_start_over() {
+        let mut b = Backoff::new(Duration::from_secs(1));
+        let secs = |d: Duration| d.as_secs_f64();
+        let short = Duration::from_secs(1);
+        for want in [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0] {
+            let got = secs(b.delay(short));
+            assert!((want..=want * 1.25).contains(&got), "{got}");
+        }
+        assert!(secs(b.delay(Duration::from_secs(61))) <= 1.25);
     }
 
     #[test]

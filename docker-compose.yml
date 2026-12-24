@@ -11,6 +11,7 @@ services:
     image: market-data
     environment:
       BINANCE_URL: ws://feed-sim:9000
+      BINANCE_API_URL: ws://feed-sim:9000/ws-api/v3
       COINBASE_URL: ws://feed-sim:9000
       REDIS_URL: redis://redis:6379
       WAIT_STRATEGY: ${WAIT_STRATEGY:-backoff} # spin = lowest latency, uses 2 full cores

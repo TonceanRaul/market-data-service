@@ -32,6 +32,7 @@ You only need Docker.
 docker compose up -d --build                             # with simulated exchanges, works offline
 docker compose exec market-data md-client watch          # live ticks
 docker compose exec market-data md-client snapshot       # latest state
+docker compose exec market-data md-client book           # live order books
 docker compose exec market-data md-client bench          # latency, measured by a client
 docker compose down
 ```
@@ -54,7 +55,7 @@ cd web && npm ci && npm run dev                          # http://localhost:5173
 ```
 
 Things to try: `SIM_GAP_PCT=5` (lost trades are detected), `SIM_RATE=100000` (load),
-`WAIT_STRATEGY=spin` (lowest latency), and `docker compose stop redis` (streams don't notice). Set the
+`WAIT_STRATEGY=spin` (lowest latency), and `docker compose stop redis` (streams don't notice). `SIM_GAP_PCT` also loses order book changes. Set the
 variables in front of `docker compose up -d`.
 
 ## How it works
@@ -68,6 +69,22 @@ variables in front of `docker compose up -d`.
 | **A slow client hurts only itself** | Each client has its own bounded queue. When it is full, that client loses ticks and is told how many (`dropped`) ([hub.rs](crates/service/src/hub.rs)) |
 | **Hot state** | The newest quote and trade per instrument are in memory behind a seqlock ([latest.rs](crates/service/src/latest.rs)). Redis gets only the newest value, so an outage creates no backlog. After a restart the state is loaded from Redis and marked `from_cache` |
 | **Failures** | Feeds reconnect with backoff, also when a connection goes silent. Any panic ends the process so that Docker or ECS restarts it |
+
+### Order books
+
+Every Binance instrument also has a full order book ([book.cpp](crates/engine/cpp/book.cpp),
+[books.rs](crates/service/src/books.rs)). gRPC clients get the 20 best levels per side (`SubscribeBook`).
+
+- **Correct or absent.** Binance numbers its changes. The service opens the stream, loads a snapshot of 5,000 levels per
+  side and applies the changes that follow it. If a number is missing, or the best bid is not below the best ask, the book is
+  withdrawn at once (`synced: false`) and loaded again.
+- **Off the hot path.** Book messages are larger and rarer than quotes, so they have their own connections and tasks, and the
+  quotes never wait for them.
+- **Always the newest.** Each message is the complete top of the book, not a difference. A slow client skips versions.
+- **Fast enough.** Each side is a sorted array with the best price last, because nearly all changes happen there. A change
+  takes about 7 µs, including the parsing.
+- **Checked** against a reference model with random changes, and against a separate implementation on live data: 1,159 versions
+  of three books, all 20 levels identical.
 
 **Why two languages?** The C++ engine does the part where memory layout and instruction count matter. Rust does
 the concurrent networking, where its compiler rules out data races. They meet in a small C interface
@@ -170,7 +187,8 @@ of `MarketDataCi`) and the variable `AWS_REGION`.
 
 ## Known limits
 
-- Top of book and trades only, no full order book.
+- Order books for Binance only: the changes in Coinbase's free feed are not numbered, so a lost one could not be noticed.
+- Binance sends book changes every 100 ms. The quotes have no such delay.
 - gRPC has no TLS or login: it relies on the private network. Add both before exposing it.
 - One server is one point of failure. A second one can run next to it (both write the same Redis keys), but
   clients must choose between them.

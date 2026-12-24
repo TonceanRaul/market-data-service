@@ -79,6 +79,45 @@ int md_engine_stats(const md_engine*, int feed, md_feed_stats* out);
 // Stops the thread and frees everything. No other call may be running.
 void md_engine_free(md_engine*);
 
+// ---------- Order book (independent of the engine thread; one caller at a time per book) ----------
+
+enum { MD_BOOK_TOP = 20 };  // levels per side that md_book_get returns
+enum {
+    MD_BOOK_OK = 0,
+    MD_BOOK_OLD = 1,           // the change is already part of the snapshot: nothing to do
+    MD_BOOK_NOT_LOADED = 2,    // no valid book: load a snapshot first
+    // All of these leave the book invalid, so that it is never used while wrong:
+    MD_BOOK_GAP = 3,           // at least one change is missing
+    MD_BOOK_MALFORMED = 4,
+    MD_BOOK_CROSSED = 5,       // the best bid is not below the best ask
+    MD_BOOK_OUT_OF_RANGE = 6,  // the price moved beyond the levels in the snapshot
+};
+
+typedef struct md_level {
+    int64_t px;
+    int64_t qty;
+} md_level;
+
+typedef struct md_book_top {
+    uint64_t update_id;      // of the last change in the book
+    int64_t exchange_ts_ns;  // when the exchange sent it; 0 right after a snapshot
+    md_level bids[MD_BOOK_TOP];  // best first
+    md_level asks[MD_BOOK_TOP];
+    uint32_t bid_count;
+    uint32_t ask_count;
+} md_book_top;
+
+typedef struct md_book md_book;
+
+md_book* md_book_new(void);  // NULL on failure
+void md_book_free(md_book*);
+// A Binance `depth` snapshot, requested with this `limit` of levels per side.
+int md_book_load(md_book*, const uint8_t* json, size_t len, size_t limit);
+// A Binance `depthUpdate` message.
+int md_book_apply(md_book*, const uint8_t* json, size_t len);
+// MD_BOOK_OK or MD_BOOK_NOT_LOADED (then `out` is empty).
+int md_book_get(const md_book*, md_book_top* out);
+
 #ifdef __cplusplus
 }
 #endif

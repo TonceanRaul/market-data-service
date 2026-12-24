@@ -15,12 +15,15 @@ use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
-use engine::{EngineStats, Exchange, FeedStats, Tick, KIND_QUOTE, SCALE, SIDE_BUY, SIDE_SELL};
+use engine::{
+    BookError, EngineStats, Exchange, FeedStats, Level, Tick, KIND_QUOTE, SCALE, SIDE_BUY, SIDE_SELL,
+};
 use prometheus::core::Metric;
 use prometheus::Histogram;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
+use crate::books::Books;
 use crate::feeds::wall_ns;
 use crate::instruments::{exchange_name, Instruments};
 use crate::latest::LatestReader;
@@ -33,6 +36,8 @@ const HISTORY: usize = 900;
 const RECENT: usize = 20;
 /// Latencies and rates are computed over the last minute.
 const WINDOW: usize = 60;
+/// Order book levels per side.
+const BOOK_LEVELS: usize = 10;
 const STAGES: [&str; 4] = ["queue", "normalize", "dispatch", "total"];
 
 /// A histogram's cumulative bucket counts at one moment, without the implicit +Inf bucket.
@@ -117,6 +122,7 @@ pub struct Site {
     pub latest: LatestReader,
     pub instruments: Arc<Instruments>,
     pub feeds: Vec<Exchange>,
+    pub books: Books,
     samples: Mutex<Samples>,
     live: ArcSwap<Bytes>,
     started: Instant,
@@ -129,6 +135,7 @@ impl Site {
         latest: LatestReader,
         instruments: Arc<Instruments>,
         feeds: Vec<Exchange>,
+        books: Books,
     ) -> Arc<Self> {
         let site = Arc::new(Self {
             metrics,
@@ -136,6 +143,7 @@ impl Site {
             latest,
             instruments,
             feeds,
+            books,
             samples: Mutex::default(),
             live: ArcSwap::default(),
             started: Instant::now(),
@@ -288,8 +296,35 @@ impl Site {
                 "counts": total.per_bucket(),
             },
             "feeds": feeds,
+            "books": self.render_books(now),
             "redis_up": self.metrics.redis_up.get() == 1,
         })
+    }
+
+    /// Prices and quantities as pairs, best first. Without levels while a book is not in sync.
+    fn render_books(&self, now: i64) -> Vec<Value> {
+        let pairs = |side: &[Level]| -> Vec<[f64; 2]> {
+            let best = side.iter().take(BOOK_LEVELS);
+            best.map(|l| [decimal(l.px), decimal(l.qty)]).collect()
+        };
+        let books = self.books.iter().map(|(id, state)| {
+            let ins = self.instruments.get(id);
+            let symbol = ins.symbol.as_str();
+            let resyncs = |e: BookError| {
+                let counter = &self.metrics.book_resyncs;
+                counter.with_label_values(&[symbol, e.name()]).get()
+            };
+            let top = state.top.unwrap_or_default();
+            json!({
+                "exchange": exchange_name(ins.exchange), "symbol": symbol, "coin": ins.coin(),
+                "synced": state.top.is_some(),
+                "bids": pairs(top.bids()), "asks": pairs(top.asks()),
+                "age_ms": ((now - state.recv_wall_ns) / 1_000_000).max(0),
+                "updates": self.metrics.book_updates.with_label_values(&[symbol]).get(),
+                "gaps": resyncs(BookError::Gap),
+            })
+        });
+        books.collect()
     }
 
     /// The newest `points` samples: `t` in Unix seconds, and one list of mid prices per instrument.

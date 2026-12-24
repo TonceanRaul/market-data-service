@@ -15,6 +15,7 @@
       <a class="brand" href="/">market-data-service</a>
       <nav>
         <a href="#prices">Prices</a>
+        <a href="#book">Order book</a>
         <a href="#latency">Latency</a>
         <a href="#design">Design</a>
         <a class="strong" href="https://github.com/TonceanRaul/market-data-service">Source on GitHub</a>
@@ -64,6 +65,21 @@
           <summary>Chart data as a table</summary>
           <div class="scroll"><table id="price-table"></table></div>
         </details>
+      </section>
+
+      <section id="book" hidden>
+        <h2 id="book-title">Order book</h2>
+        <p class="intro">
+          The orders waiting on Binance at the ten best prices per side. Bars show the total quantity up to that price.
+        </p>
+        <div id="ladder" class="ladder"></div>
+        <p id="book-state" class="note"></p>
+        <p class="note">
+          The service keeps about 5,000 prices per side in memory and applies some ten numbered changes per second.
+          When a number is missing, it withdraws the book and loads a new one, because a book that may be wrong
+          is worse than none.
+          <a href="https://github.com/TonceanRaul/market-data-service/blob/main/crates/engine/cpp/book.cpp">book.cpp</a>
+        </p>
       </section>
 
       <section id="latency">

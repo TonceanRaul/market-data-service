@@ -29,6 +29,7 @@ site_has_prices() { # the data of the website: a quote for each instrument
     [[ $(curl -sf localhost:9100/api/live | grep -o '"bid":' | wc -l) -eq 6 ]]
 }
 retry "website data has all prices" site_has_prices
+retry "order books are in sync" docker compose exec -T market-data timeout 5 md-client book --once
 retry "Prometheus collects metrics" prometheus_has 'up{job="market-data"} == 1'
 retry "Prometheus has prices" prometheus_has 'md_price{type="last"} > 0'
 for dashboard in market-data prices; do
