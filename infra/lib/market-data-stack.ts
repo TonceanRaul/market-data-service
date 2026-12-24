@@ -141,7 +141,7 @@ export class MarketDataStack extends Stack {
       environment: {
         REDIS_URL: `redis://redis.${NAMESPACE}:6379`,
         // "spin" needs two dedicated cores. With 1 vCPU it would only burn the CPU quota and be
-        // throttled, which is far worse than sleeping 50 us.
+        // throttled, which is far worse than sleeping 10 us (IDLE_SLEEP_US).
         WAIT_STRATEGY: 'backoff',
         LOG_FORMAT: 'json',
         RUST_LOG: 'info',

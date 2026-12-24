@@ -14,6 +14,7 @@ services:
       COINBASE_URL: ws://feed-sim:9000
       REDIS_URL: redis://redis:6379
       WAIT_STRATEGY: ${WAIT_STRATEGY:-backoff} # spin = lowest latency, uses 2 full cores
+      IDLE_SLEEP_US: ${IDLE_SLEEP_US:-10}
     ports: ["127.0.0.1:50051:50051", "127.0.0.1:9100:9100"]
     networks:
       default:

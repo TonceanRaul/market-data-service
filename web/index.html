@@ -75,7 +75,7 @@
           <div id="latency-chart" class="chart"></div>
         </figure>
         <p class="note">
-          Most of this is deliberate waiting. On this small shared server, idle threads sleep 50 µs at a time instead of
+          Most of this is deliberate waiting. On this small shared server, idle threads sleep 10 µs at a time instead of
           using two whole cores. With dedicated cores and no sleeping, the same code measures as follows on a
           desktop computer, from the server's socket to the decoded message in a gRPC client:
         </p>
@@ -84,6 +84,7 @@
             <thead><tr><th>When idle</th><th>Load, ticks/s</th><th>p50</th><th>p99</th><th>p99.9</th></tr></thead>
             <tbody>
               <tr><td>Sleep 50 µs</td><td>4,000</td><td>146 µs</td><td>278 µs</td><td>472 µs</td></tr>
+              <tr><td>Sleep 10 µs</td><td>4,000</td><td>98 µs</td><td>213 µs</td><td>418 µs</td></tr>
               <tr><td>Never sleep</td><td>4,000</td><td>64 µs</td><td>178 µs</td><td>290 µs</td></tr>
               <tr><td>Never sleep</td><td>200,000</td><td>71 µs</td><td>193 µs</td><td>440 µs</td></tr>
             </tbody>

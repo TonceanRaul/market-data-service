@@ -58,25 +58,26 @@ void cpu_relax() noexcept {
 #endif
 }
 
-// What to do while a ring is empty (or full). Backoff: spin briefly, then yield, then sleep 50 us.
+// What to do while a ring is empty (or full). Spin briefly, then yield, then sleep for
+// sleep_us at a time; 0 means spin forever.
 class Idle {
 public:
-    explicit Idle(bool busy) noexcept : busy_(busy) {}
+    explicit Idle(std::uint32_t sleep_us) noexcept : sleep_us_(sleep_us) {}
     void reset() noexcept { n_ = 0; }
     void wait() noexcept {
-        if (busy_ || n_ < 2000) {
+        if (sleep_us_ == 0 || n_ < 2000) {
             cpu_relax();
             ++n_;
         } else if (n_ < 2100) {
             std::this_thread::yield();
             ++n_;
         } else {
-            std::this_thread::sleep_for(std::chrono::microseconds(50));
+            std::this_thread::sleep_for(std::chrono::microseconds(sleep_us_));
         }
     }
 
 private:
-    const bool busy_;
+    const std::uint32_t sleep_us_;
     unsigned n_ = 0;
 };
 
@@ -120,8 +121,8 @@ struct Feed {
 }  // namespace
 
 struct md_engine {
-    md_engine(std::size_t in_capacity, std::size_t out_capacity, bool busy, int cpu_)
-        : in_cap(in_capacity), out(out_capacity), busy_spin(busy), cpu(cpu_) {
+    md_engine(std::size_t in_capacity, std::size_t out_capacity, std::uint32_t sleep_us, int cpu_)
+        : in_cap(in_capacity), out(out_capacity), idle_sleep_us(sleep_us), cpu(cpu_) {
         md::SpscRing<char> check(in_capacity);  // throws now rather than in add_feed
     }
     ~md_engine() {
@@ -132,7 +133,7 @@ struct md_engine {
     void run() noexcept {
         md_precise_sleep();
         pin();
-        Idle idle(busy_spin);
+        Idle idle(idle_sleep_us);
         while (!stop.load(std::memory_order_relaxed)) {
             bool worked = false;
             for (auto& feed : feeds) {
@@ -179,7 +180,7 @@ struct md_engine {
         t.norm_start_ns = start;
         t.norm_end_ns = md_now_ns();
 
-        Idle idle(busy_spin);
+        Idle idle(idle_sleep_us);
         md_tick* slot;
         while (!(slot = out.claim())) {
             if (stop.load(std::memory_order_relaxed)) return;
@@ -227,7 +228,7 @@ struct md_engine {
     const std::size_t in_cap;
     std::vector<std::unique_ptr<Feed>> feeds;
     md::SpscRing<md_tick> out;
-    const bool busy_spin;
+    const std::uint32_t idle_sleep_us;
     const int cpu;
     std::atomic<bool> stop{false};
     std::thread thread;
@@ -248,9 +249,9 @@ void md_precise_sleep(void) {
 #endif
 }
 
-md_engine* md_engine_new(size_t in_capacity, size_t out_capacity, int busy_spin, int cpu) {
+md_engine* md_engine_new(size_t in_capacity, size_t out_capacity, uint32_t idle_sleep_us, int cpu) {
     try {
-        return new md_engine(in_capacity, out_capacity, busy_spin != 0, cpu);
+        return new md_engine(in_capacity, out_capacity, idle_sleep_us, cpu);
     } catch (...) {
         return nullptr;
     }

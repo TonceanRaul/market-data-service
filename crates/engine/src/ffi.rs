@@ -64,7 +64,7 @@ pub const PUSH_FULL: c_int = 1;
 extern "C" {
     pub fn md_now_ns() -> u64;
     pub fn md_precise_sleep();
-    pub fn md_engine_new(in_cap: usize, out_cap: usize, busy_spin: c_int, cpu: c_int) -> *mut MdEngine;
+    pub fn md_engine_new(in_cap: usize, out_cap: usize, idle_sleep_us: u32, cpu: c_int) -> *mut MdEngine;
     pub fn md_engine_add_feed(e: *mut MdEngine, exchange: c_int) -> c_int;
     pub fn md_engine_add_instrument(
         e: *mut MdEngine,

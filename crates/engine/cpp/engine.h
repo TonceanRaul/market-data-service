@@ -55,9 +55,10 @@ uint64_t md_now_ns(void);
 // add about 50 us to every sleep. No effect elsewhere.
 void md_precise_sleep(void);
 
-// Capacities are powers of two. busy_spin != 0: never sleep (lowest latency, burns a core).
+// Capacities are powers of two. idle_sleep_us: how long the idle thread sleeps before it looks again;
+// 0 = never sleep (lowest latency, burns a core).
 // cpu >= 0 pins the engine thread to that core (Linux). Returns NULL on failure.
-md_engine* md_engine_new(size_t in_capacity, size_t out_capacity, int busy_spin, int cpu);
+md_engine* md_engine_new(size_t in_capacity, size_t out_capacity, uint32_t idle_sleep_us, int cpu);
 
 // Setup, before md_engine_start. add_feed returns the feed index; both return < 0 on error.
 int md_engine_add_feed(md_engine*, int exchange);

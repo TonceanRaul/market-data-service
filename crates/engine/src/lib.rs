@@ -42,8 +42,9 @@ pub struct EngineConfig {
     pub input_capacity: usize,
     /// Ticks buffered towards the consumer (power of two).
     pub output_capacity: usize,
-    /// Never sleep while idle: lowest latency, but the thread uses a whole core.
-    pub busy_spin: bool,
+    /// How long the idle thread sleeps before it looks for work again, in microseconds.
+    /// 0 = never sleep: lowest latency, but the thread uses a whole core.
+    pub idle_sleep_us: u32,
     /// Pin the engine thread to this core (Linux only).
     pub cpu: Option<u16>,
 }
@@ -53,7 +54,7 @@ impl Default for EngineConfig {
         Self {
             input_capacity: 4096,
             output_capacity: 16384,
-            busy_spin: false,
+            idle_sleep_us: 10,
             cpu: None,
         }
     }
@@ -90,14 +91,8 @@ impl EngineBuilder {
     pub fn new(cfg: EngineConfig) -> Result<Self, EngineError> {
         let cpu = cfg.cpu.map_or(-1, c_int::from);
         // SAFETY: plain values; a null result is handled.
-        let e = unsafe {
-            ffi::md_engine_new(
-                cfg.input_capacity,
-                cfg.output_capacity,
-                c_int::from(cfg.busy_spin),
-                cpu,
-            )
-        };
+        let e =
+            unsafe { ffi::md_engine_new(cfg.input_capacity, cfg.output_capacity, cfg.idle_sleep_us, cpu) };
         if e.is_null() {
             return Err(EngineError("could not create (capacities must be powers of two)"));
         }

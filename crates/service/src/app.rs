@@ -74,9 +74,12 @@ impl App {
             redis.spawn(state.run(latest_reader.clone(), every, ttl, stop_redis.clone()));
         }
 
-        let busy_spin = cfg.wait_strategy == WaitStrategy::Spin;
+        let idle_sleep_us = match cfg.wait_strategy {
+            WaitStrategy::Spin => 0,
+            WaitStrategy::Backoff => cfg.idle_sleep_us,
+        };
         let mut builder = EngineBuilder::new(EngineConfig {
-            busy_spin,
+            idle_sleep_us,
             cpu: cfg.engine_cpu,
             ..Default::default()
         })?;
@@ -92,7 +95,7 @@ impl App {
             hub: hub.clone(),
             instruments: instruments.clone(),
             metrics: metrics.clone(),
-            busy_spin,
+            idle_sleep: Duration::from_micros(idle_sleep_us.into()),
             stop: stop_dispatcher.clone(),
         };
         let dispatcher = std::thread::Builder::new()
@@ -205,7 +208,7 @@ impl App {
         self.feeds.wait().await;
         self.stop_dispatcher.store(true, Relaxed);
         if let Some(d) = self.dispatcher.take() {
-            // At most one batch plus a 50 us sleep, so blocking here is fine.
+            // At most one batch plus one short sleep, so blocking here is fine.
             let _ = d.join();
         }
         self.hub.close();

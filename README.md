@@ -80,15 +80,25 @@ server's socket read to the decoded message in the client, in microseconds:
 
 | Wait strategy | Load | p50 | p99 | p99.9 |
 |---|---|---|---|---|
-| `backoff` (default) | 4,000 ticks/s | 146 | 278 | 472 |
+| `backoff`, 50 µs sleep | 4,000 ticks/s | 146 | 278 | 472 |
+| `backoff`, 10 µs sleep (default) | 4,000 ticks/s | 98 | 213 | 418 |
 | `spin` | 4,000 ticks/s | 64 | 178 | 290 |
 | `spin` | 200,000 ticks/s, none dropped | 71 | 193 | 440 |
 
 - Inside the service (socket to fan-out) the median with `spin` is about **1 µs**. The rest is gRPC, the kernel's
   network stack and waking up the client.
 - Parsing takes about 170 ns for a Binance trade and 240 ns for a Coinbase ticker.
-- `backoff` sleeps 50 µs when idle, at two points; that is most of its latency. `spin` never sleeps and uses
-  two whole cores.
+- `backoff` sleeps when idle, at two points; that is most of its latency. `spin` never sleeps and uses two whole
+  cores.
+- **How long to sleep** (`IDLE_SLEEP_US`), measured with one CPU and 700 ticks/s, like on AWS. Below 10 µs there is
+  little left to gain:
+
+  | Sleep | p50, socket to fan-out | p99 | CPU |
+  |---|---|---|---|
+  | 50 µs | 61 | 148 | 22% |
+  | 25 µs | 37 | 95 | |
+  | 10 µs | 22 | 69 | 45% |
+  | 5 µs | 18 | 63 | 53% |
 - Single runs of 12 seconds on a desktop computer: read them as orders of magnitude, not guarantees.
 
 **Metrics.** `md_stage_latency_seconds` has the stages `queue` (waiting for the engine), `normalize` (C++),

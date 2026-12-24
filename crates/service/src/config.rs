@@ -4,7 +4,7 @@ use clap::{Parser, ValueEnum};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum WaitStrategy {
-    /// Spin briefly, then sleep 50 us at a time. For shared or fractional CPUs.
+    /// Spin briefly, then sleep for `IDLE_SLEEP_US` at a time. For shared or fractional CPUs.
     Backoff,
     /// Never sleep: lowest latency, but uses two full cores (engine + dispatcher).
     Spin,
@@ -50,6 +50,10 @@ pub struct Config {
 
     #[arg(long, env, value_enum, default_value = "backoff")]
     pub wait_strategy: WaitStrategy,
+    /// With `backoff`: how long an idle thread sleeps before it looks for work again. Shorter means lower
+    /// latency and more CPU use.
+    #[arg(long, env, default_value_t = 10, value_parser = clap::value_parser!(u32).range(1..=10_000))]
+    pub idle_sleep_us: u32,
     /// Pin the engine thread to this core (Linux). Useful together with `spin`.
     #[arg(long, env)]
     pub engine_cpu: Option<u16>,

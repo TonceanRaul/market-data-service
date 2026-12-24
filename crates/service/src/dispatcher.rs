@@ -112,7 +112,8 @@ pub struct Dispatcher {
     pub hub: Arc<Hub>,
     pub instruments: Arc<Instruments>,
     pub metrics: Arc<Metrics>,
-    pub busy_spin: bool,
+    /// Zero = never sleep.
+    pub idle_sleep: Duration,
     pub stop: Arc<AtomicBool>,
 }
 
@@ -156,12 +157,12 @@ impl Dispatcher {
 
     /// The same backoff as the engine thread (`Idle` in engine.cpp).
     fn wait(&self, idle: u32) {
-        if self.busy_spin || idle < 2000 {
+        if self.idle_sleep.is_zero() || idle < 2000 {
             std::hint::spin_loop();
         } else if idle < 2100 {
             std::thread::yield_now();
         } else {
-            std::thread::sleep(Duration::from_micros(50));
+            std::thread::sleep(self.idle_sleep);
         }
     }
 }
