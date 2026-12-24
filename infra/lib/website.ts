@@ -52,6 +52,8 @@ export class Website extends Construct {
     const role = new iam.Role(this, 'ApiRole', {
       assumedBy: new iam.ServicePrincipal('lambda.amazonaws.com'),
       description: 'market-data website Lambda: its own logs and network interfaces',
+      // For the network interface in the VPC. CDK adds it only to roles that it creates itself.
+      managedPolicies: [iam.ManagedPolicy.fromAwsManagedPolicyName('service-role/AWSLambdaVPCAccessExecutionRole')],
     });
     role.addToPolicy(
       new iam.PolicyStatement({
@@ -59,7 +61,6 @@ export class Website extends Construct {
         resources: [`${logGroup.logGroupArn}:*`],
       }),
     );
-    // CDK adds the managed policy for network interfaces (AWSLambdaVPCAccessExecutionRole) by itself.
     const api = new lambda.Function(this, 'Api', {
       functionName: 'market-data-site-api',
       description: 'Passes the website requests on to market-data',
