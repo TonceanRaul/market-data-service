@@ -25,6 +25,7 @@ use crate::latest;
 use crate::metrics::Metrics;
 use crate::proto::market_data_server::MarketDataServer;
 use crate::redis_state::RedisState;
+use crate::site::{self, Site};
 
 pub struct App {
     /// Actual addresses, useful when the configured port is 0.
@@ -117,13 +118,22 @@ impl App {
         }
 
         let servers = TaskTracker::new();
+        let site = Site::new(
+            metrics.clone(),
+            stats.clone(),
+            latest_reader.clone(),
+            instruments.clone(),
+            names.clone(),
+        );
+        servers.spawn(site.clone().run(stop.clone()));
         let router = http::router(HttpState {
             metrics: metrics.clone(),
             stats,
             latest: latest_reader.clone(),
             instruments: instruments.clone(),
             feeds: names,
-        });
+        })
+        .merge(site::router(site));
         let http_stop = stop.clone();
         servers.spawn(async move {
             let serve =

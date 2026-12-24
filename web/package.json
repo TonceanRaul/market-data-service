@@ -1,0 +1,15 @@
+{
+  "name": "market-data-site",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Website of the market data service: live prices, latency and how it works",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build"
+  },
+  "devDependencies": {
+    "typescript": "7.1.2",
+    "vite": "8.4.4"
+  }
+}

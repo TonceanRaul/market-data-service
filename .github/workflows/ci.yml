@@ -49,7 +49,7 @@ jobs:
           REDIS_TEST_URL: redis://localhost:6379
 
   infra:
-    name: Infra (typecheck, synth, cdk-nag)
+    name: Website and infra (typecheck, synth, cdk-nag)
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -60,7 +60,12 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: infra/package-lock.json
+          cache-dependency-path: |
+            infra/package-lock.json
+            web/package-lock.json
+      - name: Build the website (typecheck, bundle)
+        working-directory: web
+        run: npm ci && npm run build
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npx cdk synth --quiet -c account=111111111111
@@ -134,7 +139,12 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: infra/package-lock.json
+          cache-dependency-path: |
+            infra/package-lock.json
+            web/package-lock.json
+      - name: Build the website (typecheck, bundle)
+        working-directory: web
+        run: npm ci && npm run build
       - run: npm ci
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:

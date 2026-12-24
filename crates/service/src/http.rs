@@ -1,4 +1,4 @@
-//! Metrics and health checks, on their own port.
+//! Metrics, health checks and the data of the website ([`crate::site`]), on their own port.
 //!
 //! - `/metrics`: Prometheus
 //! - `/healthz`: the process is alive (used by Docker and ECS to restart it)

@@ -27,6 +27,9 @@ const EXCHANGE_BUCKETS: &[f64] = &[
 
 pub struct Metrics {
     registry: Registry,
+    /// Upper bounds of the buckets, in seconds.
+    pub latency_bounds: &'static [f64],
+    pub exchange_bounds: &'static [f64],
     /// Per tick, by stage; see the README for what each stage covers.
     pub stage_latency: HistogramVec,
     pub delivery_latency: Histogram,
@@ -171,6 +174,8 @@ impl Metrics {
             )),
             engine: Mutex::new(feeds.iter().map(|e| (*e, FeedStats::default())).collect()),
             registry,
+            latency_bounds: LATENCY_BUCKETS,
+            exchange_bounds: EXCHANGE_BUCKETS,
         };
         // Create every series now, so rates and alerts work before the first event.
         for e in feeds {

@@ -20,6 +20,7 @@ pub mod latest;
 pub mod metrics;
 pub mod redis_state;
 pub mod sim;
+pub mod site;
 
 pub mod proto {
     tonic::include_proto!("marketdata.v1");

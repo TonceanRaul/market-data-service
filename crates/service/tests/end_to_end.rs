@@ -179,6 +179,41 @@ async fn ticks_flow_from_both_exchanges_to_grpc() {
         assert!(value("buy") > 0.0 && value("sell") > 0.0);
     }
 
+    // The website's data: every instrument has prices, and the latencies are filled in.
+    let json = |response: String| -> serde_json::Value {
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        assert!(
+            head.contains("200 OK") && head.contains("cache-control: public"),
+            "{head}"
+        );
+        serde_json::from_str(body).unwrap()
+    };
+    tokio::time::sleep(Duration::from_millis(1100)).await; // recorded once per second
+    let live = json(http_get(&app, "/api/live").await);
+    let list = live["instruments"].as_array().unwrap();
+    assert_eq!(list.len(), 6);
+    for i in list {
+        let (bid, ask) = (&i["quote"]["bid"], &i["quote"]["ask"]);
+        assert!(0.0 < bid.as_f64().unwrap() && bid.as_f64() <= ask.as_f64(), "{i}");
+        assert!(i["trades"].as_u64().unwrap() > 0 && i["bought"].as_f64().unwrap() > 0.0);
+    }
+    let stages = live["latency"]["stages"].as_array().unwrap();
+    assert_eq!(stages.len(), 4);
+    assert!(stages
+        .iter()
+        .all(|s| s["p50_us"].as_f64() <= s["p99_us"].as_f64()));
+    assert!(stages[3]["p50_us"].as_f64().unwrap() > 0.0);
+    assert!(live["feeds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|f| f["connected"] == true));
+    let history = json(http_get(&app, "/api/history").await);
+    let points = history["t"].as_array().unwrap().len();
+    assert!(points >= 2);
+    let mids = history["mid"].as_array().unwrap();
+    assert!(mids.len() == 6 && mids.iter().all(|m| m.as_array().unwrap().len() == points));
+
     // Shutdown ends open streams instead of hanging on them.
     let mut open = client
         .subscribe(SubscribeRequest::default())

@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Low-latency market data service · C++, Rust, AWS</title>
+    <meta name="description" content="Live Binance and Coinbase prices through a lock-free C++ and Rust pipeline, with its own latency measured in microseconds. Runs on AWS." />
+    <meta property="og:title" content="Low-latency market data service" />
+    <meta property="og:description" content="Live exchange prices through a lock-free C++ and Rust pipeline, measured in microseconds." />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="/favicon.svg" />
+  </head>
+  <body>
+    <header class="top wrap">
+      <a class="brand" href="/">market-data-service</a>
+      <nav>
+        <a href="#prices">Prices</a>
+        <a href="#latency">Latency</a>
+        <a href="#design">Design</a>
+        <a class="strong" href="https://github.com/TonceanRaul/market-data-service">Source on GitHub</a>
+      </nav>
+    </header>
+
+    <main class="wrap">
+      <section class="hero">
+        <div>
+          <h1>Exchange prices, normalized in microseconds</h1>
+          <p class="lead">
+            This service reads Binance and Coinbase over WebSocket, turns their messages into one exact format in a
+            lock-free C++ engine, and streams them to clients over gRPC from Rust. It runs on AWS, and the numbers on
+            this page are its own measurements.
+          </p>
+          <p id="status" class="status" data-mode="connecting" role="status">Connecting to the service…</p>
+        </div>
+        <div class="headline">
+          <p class="big"><span id="p50">–</span><small> µs</small></p>
+          <p>
+            median time from a message arriving at the socket until it is handed to every subscriber.
+            99% take less than <strong id="p99">–</strong>.
+          </p>
+        </div>
+      </section>
+
+      <dl id="facts" class="facts"></dl>
+
+      <section id="prices">
+        <div class="section-head">
+          <h2>Prices</h2>
+          <div class="filters">
+            <div id="coins" class="segmented" role="group" aria-label="Coin"></div>
+            <div id="ranges" class="segmented" role="group" aria-label="Time range"></div>
+          </div>
+        </div>
+        <div class="scroll"><table id="quotes" class="quotes"></table></div>
+        <figure>
+          <figcaption>
+            <span id="chart-title"></span>
+            <span id="legend" class="legend"></span>
+          </figcaption>
+          <div id="price-chart" class="chart"></div>
+        </figure>
+        <p id="gap" class="note"></p>
+        <details>
+          <summary>Chart data as a table</summary>
+          <div class="scroll"><table id="price-table"></table></div>
+        </details>
+      </section>
+
+      <section id="latency">
+        <h2>Where the time goes</h2>
+        <p class="intro">Every tick carries its own timestamps through the pipeline. Median and 99th percentile, last minute:</p>
+        <ol id="stages" class="stages"></ol>
+        <figure>
+          <figcaption>Ticks by total latency, last minute</figcaption>
+          <div id="latency-chart" class="chart"></div>
+        </figure>
+        <p class="note">
+          Most of this is deliberate waiting. On this small shared server, idle threads sleep 50 µs at a time instead of
+          using two whole cores. With dedicated cores and no sleeping, the same code measures as follows on a
+          desktop computer, from the server's socket to the decoded message in a gRPC client:
+        </p>
+        <div class="scroll">
+          <table class="bench">
+            <thead><tr><th>When idle</th><th>Load, ticks/s</th><th>p50</th><th>p99</th><th>p99.9</th></tr></thead>
+            <tbody>
+              <tr><td>Sleep 50 µs</td><td>4,000</td><td>146 µs</td><td>278 µs</td><td>472 µs</td></tr>
+              <tr><td>Never sleep</td><td>4,000</td><td>64 µs</td><td>178 µs</td><td>290 µs</td></tr>
+              <tr><td>Never sleep</td><td>200,000</td><td>71 µs</td><td>193 µs</td><td>440 µs</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">Simulated feeds, one client, single 12-second runs. Nothing was dropped at 200,000 ticks per second.</p>
+      </section>
+
+      <section id="design">
+        <h2>Design decisions</h2>
+        <div class="decisions">
+          <article>
+            <h3>No locks on the hot path</h3>
+            <p>Each queue has one writer and one reader, so it needs no lock and no compare-and-swap. In Rust, a second writer does not compile.</p>
+            <a href="https://github.com/TonceanRaul/market-data-service/blob/main/crates/engine/cpp/spsc_ring.hpp">spsc_ring.hpp</a>
+          </article>
+          <article>
+            <h3>Prices are never rounded</h3>
+            <p>They are integers scaled by 100 million, not floating point. A value that does not fit exactly is rejected and counted.</p>
+            <a href="https://github.com/TonceanRaul/market-data-service/blob/main/crates/engine/cpp/normalize.cpp">normalize.cpp</a>
+          </article>
+          <article>
+            <h3>Lost data is reported</h3>
+            <p>Trade ids are consecutive. When they jump, the next tick tells the client exactly how many trades are missing.</p>
+            <a href="https://github.com/TonceanRaul/market-data-service/blob/main/crates/service/proto/market_data.proto">market_data.proto</a>
+          </article>
+          <article>
+            <h3>A slow client hurts only itself</h3>
+            <p>Every client has its own bounded queue. If it falls behind, it loses ticks and is told how many. Nobody else waits.</p>
+            <a href="https://github.com/TonceanRaul/market-data-service/blob/main/crates/service/src/hub.rs">hub.rs</a>
+          </article>
+          <article>
+            <h3>Redis can fail</h3>
+            <p>It holds only the newest value of each instrument, written off to the side. An outage never delays a tick or builds a backlog.</p>
+            <a href="https://github.com/TonceanRaul/market-data-service/blob/main/crates/service/src/latest.rs">latest.rs</a>
+          </article>
+          <article>
+            <h3>This page is off the hot path</h3>
+            <p>It is a sample taken once per second and cached by CloudFront, however many people watch. gRPC clients get every tick.</p>
+            <a href="https://github.com/TonceanRaul/market-data-service/blob/main/crates/service/src/site.rs">site.rs</a>
+          </article>
+        </div>
+        <h3>How it runs</h3>
+        <p class="intro">
+          Three small ARM containers on ECS Fargate, defined in AWS CDK. Each push runs the C++ sanitizers, the Rust
+          tests against simulated exchanges, and the full stack on x86 and ARM; then GitHub Actions deploys it without any stored
+          AWS keys.
+        </p>
+      </section>
+    </main>
+
+    <footer class="wrap">
+      <a href="https://github.com/TonceanRaul/market-data-service">Source code</a>
+      <a href="https://ol27u3yabk.execute-api.eu-north-1.amazonaws.com/d/market-data">Grafana dashboards</a>
+      <span>Public market data, for demonstration only.</span>
+    </footer>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

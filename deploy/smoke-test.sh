@@ -25,6 +25,10 @@ prometheus_has() { curl -sf -G localhost:9090/api/v1/query --data-urlencode "que
 
 retry "both feeds connected" curl -sf localhost:9100/readyz
 retry "gRPC serves live prices for all instruments" all_prices
+site_has_prices() { # the data of the website: a quote for each instrument
+    [[ $(curl -sf localhost:9100/api/live | grep -o '"bid":' | wc -l) -eq 6 ]]
+}
+retry "website data has all prices" site_has_prices
 retry "Prometheus collects metrics" prometheus_has 'up{job="market-data"} == 1'
 retry "Prometheus has prices" prometheus_has 'md_price{type="last"} > 0'
 for dashboard in market-data prices; do

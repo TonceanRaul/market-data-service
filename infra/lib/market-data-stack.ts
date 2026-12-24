@@ -9,6 +9,7 @@ import * as ecs from 'aws-cdk-lib/aws-ecs';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as sd from 'aws-cdk-lib/aws-servicediscovery';
 import { Construct } from 'constructs';
+import { Website } from './website';
 
 export interface MarketDataStackProps extends StackProps {
   /** arm64 (Graviton) is about 20% cheaper; amd64 builds faster on an Intel/AMD computer. */
@@ -28,7 +29,8 @@ const GRAFANA_PORT = 3000;
  *   redis        hot state; a separate service, so it survives a deployment of the server
  *   monitoring   Prometheus + Grafana in one task
  *
- * Only the Grafana dashboards are public: read-only, over HTTPS, through API Gateway (output PublicUrl).
+ * Public, read-only and over HTTPS: the website (website.ts, output SiteUrl) and the Grafana dashboards,
+ * through API Gateway (output PublicUrl).
  * No task accepts traffic from the internet directly. You reach gRPC and Prometheus through an SSM
  * tunnel (deploy/fleet.ps1 tunnel), which is authenticated by IAM and needs no open port. Programs
  * inside the VPC connect to market-data.marketdata.internal:50051 with the ClientSecurityGroup attached.
@@ -151,6 +153,15 @@ export class MarketDataStack extends Stack {
     // The new task takes over before the old one stops.
     const server = service('market-data', serverTask, serverSg, { cloudMap: byAddress, minHealthyPercent: 100 });
     server.node.addDependency(redis);
+
+    // ---------- Website ----------
+    new Website(this, 'Website', {
+      vpc,
+      serviceUrl: `http://market-data.${NAMESPACE}:${METRICS_PORT}`,
+      servicePort: METRICS_PORT,
+      serviceSg: serverSg,
+      siteDir: path.join(REPO, 'web', 'dist'),
+    });
 
     // ---------- Prometheus + Grafana ----------
     const api = new apigw.HttpApi(this, 'PublicApi', {
